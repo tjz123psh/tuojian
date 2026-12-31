@@ -1,0 +1,54 @@
+// Example Niri configuration for tuojian.
+//
+// This file is never read automatically. Copy the parts you want into your own
+// Niri config, or `include` it from config.kdl. `install.sh` only ever touches
+// an already-included keybinds.kdl, and never this file.
+
+// The pin window and the OCR/translation result window are reference overlays:
+// they should float above the scrolling layout instead of joining a column.
+//
+// Both windows also ask Niri to float them from code (move-window-to-floating,
+// 60 ms after map), so these rules are optional. Keeping them removes the brief
+// tiled flash before that call lands, and lets you pin down a default size.
+//
+// The settings panel needs none of this: it is built as a fixed-size window,
+// which Niri opens floating from the first frame, so it never
+// joins a column and never scrolls the layout.
+//
+// Match on app-id, not title: the titles are localized ("tuojian 钉图",
+// "提取的文字") and would break the moment the UI language changes. The app-id
+// comes from the GTK application_id and is stable.
+window-rule {
+    match app-id="^ai\\.tuojian\\.pin$"
+    open-floating true
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+    // default-column-width { fixed 800; }
+    // default-window-height { fixed 600; }
+}
+
+window-rule {
+    match app-id="^ai\\.tuojian\\.result$"
+    open-floating true
+}
+
+// Only as belt-and-braces for a compositor that ignores the fixed-size hint.
+window-rule {
+    match app-id="^ai\\.tuojian\\.panel$"
+    open-floating true
+}
+
+// The stage-1 selection overlay, the long-shot panel and the selection
+// highlight are layer-shell surfaces (namespaces tuojian-overlay,
+// tuojian-longshot, tuojian-longshot-highlight), not toplevel windows, so they
+// need no window-rule at all.
+
+binds {
+    Mod+Print hotkey-overlay-title="tuojian 框选" { spawn-sh "$HOME/.local/bin/tuojianctl region"; }
+    Mod+Shift+Print hotkey-overlay-title="tuojian 长截图" { spawn-sh "$HOME/.local/bin/tuojianctl long"; }
+    Mod+Ctrl+Print hotkey-overlay-title="tuojian 钉图" { spawn-sh "$HOME/.local/bin/tuojianctl pin-last"; }
+}

@@ -15,7 +15,7 @@ IFACE = 'org.freedesktop.portal.GlobalShortcuts'
 connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
 result = {'ok': False, 'stage': 'create_session'}
-token = 'vellum_probe_' + uuid.uuid4().hex
+token = 'tuojian_probe_' + uuid.uuid4().hex
 sender = connection.get_unique_name()[1:].replace('.', '_')
 request = '/org/freedesktop/portal/desktop/request/' + sender + '/' + token
 
@@ -23,7 +23,7 @@ request = '/org/freedesktop/portal/desktop/request/' + sender + '/' + token
 # This is registration with the portal, not a shortcut grant or a bypass.
 try:
     connection.call_sync(BUS, PATH, 'org.freedesktop.host.portal.Registry',
-        'Register', GLib.Variant('(sa{sv})', ('ai.vellum', {})), None,
+        'Register', GLib.Variant('(sa{sv})', ('ai.tuojian', {})), None,
         Gio.DBusCallFlags.NONE, 3000, None)
     result['app_registration'] = 'supported'
 except GLib.Error as error:

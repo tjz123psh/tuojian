@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package already-built, trusted Vellum binaries; never build or install anything.
+"""Package already-built, trusted Tuojian binaries; never build or install anything.
 
 The binary allowlist is deliberate: source trees, user settings, screenshots and
 recovery assets are not release resources. A checksum detects corruption, not an
@@ -23,9 +23,9 @@ import tarfile
 import tempfile
 import time
 
-BINARIES = ("vellum", "vellumctl", "vellum-ui", "vellum-tray", "vellum-gpui")
-BUILD_FORMAT = "vellum-build-info-v1"
-RELEASE_FORMAT = "vellum-release-v1"
+BINARIES = ("tuojian", "tuojianctl", "tuojian-ui", "tuojian-tray", "tuojian-gpui")
+BUILD_FORMAT = "tuojian-build-info-v1"
+RELEASE_FORMAT = "tuojian-release-v1"
 BUILD_FIELDS = {
     "format", "version", "build_id", "source_commit", "source_dirty",
     "source_digest", "target", "rustc", "profile", "config_schema", "ipc_schema",
@@ -35,17 +35,17 @@ MAX_RESOURCE_BYTES = 4 * 1024 * 1024
 MAX_METADATA_BYTES = 64 * 1024
 # Never glob contrib: compositor bindings and future unrelated assets are excluded.
 RESOURCES = {
-    "contrib/ai.vellum.desktop": "resources/applications/ai.vellum.desktop",
-    "contrib/ai.vellum-panel.desktop": "resources/applications/ai.vellum-panel.desktop",
-    "contrib/ai.vellum-shortcuts.desktop": "resources/autostart/ai.vellum-shortcuts.desktop",
-    "contrib/ai.vellum.Shortcuts.service": "resources/dbus-1/services/ai.vellum.Shortcuts.service",
-    "contrib/vellum.service": "resources/systemd/user/vellum.service",
-    "contrib/vellum-tray.service": "resources/systemd/user/vellum-tray.service",
-    "contrib/vellum-shortcuts.service": "resources/systemd/user/vellum-shortcuts.service",
-    "contrib/icons/ai.vellum.svg": "resources/icons/hicolor/scalable/apps/ai.vellum.svg",
-    "contrib/icons/ai.vellum-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.vellum-symbolic.svg",
-    "contrib/icons/ai.vellum-recording-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.vellum-recording-symbolic.svg",
-    "contrib/icons/ai.vellum-warning-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.vellum-warning-symbolic.svg",
+    "contrib/ai.tuojian.desktop": "resources/applications/ai.tuojian.desktop",
+    "contrib/ai.tuojian-panel.desktop": "resources/applications/ai.tuojian-panel.desktop",
+    "contrib/ai.tuojian-shortcuts.desktop": "resources/autostart/ai.tuojian-shortcuts.desktop",
+    "contrib/ai.tuojian.Shortcuts.service": "resources/dbus-1/services/ai.tuojian.Shortcuts.service",
+    "contrib/tuojian.service": "resources/systemd/user/tuojian.service",
+    "contrib/tuojian-tray.service": "resources/systemd/user/tuojian-tray.service",
+    "contrib/tuojian-shortcuts.service": "resources/systemd/user/tuojian-shortcuts.service",
+    "contrib/icons/ai.tuojian.svg": "resources/icons/hicolor/scalable/apps/ai.tuojian.svg",
+    "contrib/icons/ai.tuojian-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.tuojian-symbolic.svg",
+    "contrib/icons/ai.tuojian-recording-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.tuojian-recording-symbolic.svg",
+    "contrib/icons/ai.tuojian-warning-symbolic.svg": "resources/icons/hicolor/scalable/status/ai.tuojian-warning-symbolic.svg",
     "LICENSE": "LICENSE",
     "contrib/install-bundle.sh": "install.sh",
 }
@@ -165,7 +165,7 @@ def probe_build(binary: Path, timeout: float) -> dict:
         raise PackageError("binary lacks the build-info marker; refusing to execute it")
     # This is not a sandbox for malicious binaries. Only probe trusted build outputs.
     # A minimal environment also prevents accidental access to the desktop/config.
-    with tempfile.TemporaryDirectory(prefix="vellum-build-probe-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="tuojian-build-probe-") as scratch:
         env = {"PATH": "/usr/bin:/bin", "HOME": scratch, "XDG_CONFIG_HOME": scratch,
                "XDG_STATE_HOME": scratch, "XDG_CACHE_HOME": scratch,
                "XDG_RUNTIME_DIR": scratch, "LANG": "C", "LC_ALL": "C"}
@@ -326,7 +326,7 @@ def package(source: Path, binaries: Path, output: Path, tag: str | None = None,
             if target.exists() or target.is_symlink():
                 raise PackageError("archive output already exists; refusing to replace it")
         archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".vellum-package-", dir=output.parent) as stage:
+    with tempfile.TemporaryDirectory(prefix=".tuojian-package-", dir=output.parent) as stage:
         stage_path = Path(stage)
         bundle = stage_path / "bundle"
         bundle.mkdir(mode=0o700)
@@ -345,7 +345,7 @@ def package(source: Path, binaries: Path, output: Path, tag: str | None = None,
             copy_member(source, relative, bundle, destination, destination == "install.sh",
                         MAX_RESOURCE_BYTES)
         label = "Clean tagged release candidate" if official else "DEVELOPMENT BUNDLE (not an official release)"
-        readme = f"""# Vellum {build['version']}
+        readme = f"""# Tuojian {build['version']}
 
 {label}
 Build ID: {build['build_id']}
@@ -363,13 +363,13 @@ Checksums detect corruption; they do not authenticate a publisher. An official C
 artifact may additionally carry GitHub build provenance for the fixed source tag.
 
 From this extracted directory: bash ./install.sh [release install options]
-The entry point calls only this bundle's bin/vellum release install --bundle here.
+The entry point calls only this bundle's bin/tuojian release install --bundle here.
 It does not fetch source, build code, or silently adopt an unknown old installation.
 Use --adopt-legacy only when you intentionally want the manager to back up and
 replace a supported old installation. Default user settings and screenshots are
-preserved. To inspect options: ./bin/vellum release install --help
+preserved. To inspect options: ./bin/tuojian release install --help
 
-Resources retain @VELLUM_LAUNCHER@ / @VELLUM_TRAY@ placeholders; the manager renders
+Resources retain @TUOJIAN_LAUNCHER@ / @TUOJIAN_TRAY@ placeholders; the manager renders
 per-version generated resources. This bundle does not alter niri/KDE bindings.
 License: MIT; see LICENSE.
 """
@@ -378,7 +378,7 @@ License: MIT; see LICENSE.
         if official:
             verify_release_tag(source, build, tag)  # Recheck after copying mutable resource inputs.
         write_manifest(bundle, build)
-        top = ("vellum-" if official else "vellum-dev-") + build["build_id"]
+        top = ("tuojian-" if official else "tuojian-dev-") + build["build_id"]
         # Flush the complete directory before publishing it. The destination may
         # only be absent or an empty caller-provided placeholder, never a live bundle.
         for member in sorted(bundle.rglob("*")):
@@ -402,7 +402,7 @@ License: MIT; see LICENSE.
         if archive_path is not None:
             # The archive stage lives beside its final path for same-filesystem
             # exclusive publication. A failed optional archive does not remove the bundle.
-            with tempfile.TemporaryDirectory(prefix=".vellum-archive-", dir=archive_path.parent) as archive_stage:
+            with tempfile.TemporaryDirectory(prefix=".tuojian-archive-", dir=archive_path.parent) as archive_stage:
                 archive = Path(archive_stage) / "archive.tar.gz"
                 archive_bundle(output, archive, top, epoch)
                 checksum = digest_file(archive)

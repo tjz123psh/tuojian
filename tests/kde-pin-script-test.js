@@ -5,13 +5,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(
-  path.join(__dirname, "../crates/vellum-core/src/compositor/kde.rs"),
+  path.join(__dirname, "../crates/tuojian-core/src/compositor/kde.rs"),
   "utf8",
 );
 const match = source.match(/const WINDOW_SCRIPT: &str = r#"([\s\S]*?)"#;/);
 assert.ok(match, "production KWin script template must be available");
 const pid = 4242;
-const title = "vellum 钉图 [vellum-pin:first]";
+const title = "tuojian 钉图 [tuojian-pin:first]";
 let cases = 0;
 
 function window(caption = title, extra = {}) {
@@ -42,7 +42,7 @@ function apply(windows, target = title, resize = true) {
 for (const reversed of [false, true]) {
   const pin = window(title, { stackingOrder: -100 });
   const viewer = window("viewer", { stackingOrder: 100 });
-  const otherPin = window("vellum 钉图 [vellum-pin:second]", {
+  const otherPin = window("tuojian 钉图 [tuojian-pin:second]", {
     stackingOrder: 200,
   });
   const foreign = window(title, { pid: 9999, stackingOrder: 300 });

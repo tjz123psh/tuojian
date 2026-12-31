@@ -1,4 +1,4 @@
-# vellum 设计说明
+# tuojian 设计说明
 
 本文件是 `ARCHITECTURE.md`（需求契约）的实现侧回答：模块怎么切、每个技术选型的备选与放弃理由、进程模型、长截图算法要点。
 性能目标、测量方法与实测数据在 `PERFORMANCE.md`。
@@ -11,44 +11,44 @@
 
 | 二进制 | UI 框架 | 角色 |
 | --- | --- | --- |
-| `vellumctl` | 无 | 快捷键唯一入口。手工解析 argv，只认 `region`/`long`/`pin-last`，发一条 JSON 到 socket 就退出 |
-| `vellum` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release` |
-| `vellum-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、平滑缩放钉图、「展卷」查看器、OCR/翻译结果窗、设置工作台 |
-| `vellum-tray` | 无（`ksni`） | 托盘图标与 DBusMenu（由桌面壳按系统主题渲染） |
-| `vellum-ui` | 仅 `gtk4::gio`/`glib` | 精简伴生进程（约 `802 KB`，旧 GTK 界面已于 `0.4.0` 移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `vellum-gpui preview-file`） |
+| `tuojianctl` | 无 | 快捷键唯一入口。手工解析 argv，只认 `region`/`long`/`pin-last`，发一条 JSON 到 socket 就退出 |
+| `tuojian` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release` |
+| `tuojian-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、平滑缩放钉图、「展卷」查看器、OCR/翻译结果窗、设置工作台 |
+| `tuojian-tray` | 无（`ksni`） | 托盘图标与 DBusMenu（由桌面壳按系统主题渲染） |
+| `tuojian-ui` | 仅 `gtk4::gio`/`glib` | 精简伴生进程（约 `802 KB`，旧 GTK 界面已于 `0.4.0` 移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `tuojian-gpui preview-file`） |
 
-**为什么不做成一个二进制**：快捷键客户端 `vellumctl` 不链接 GPUI/Vulkan/GTK/clap/regex，仅数毫秒即可把 JSON 投递给常驻守护进程。
+**为什么不做成一个二进制**：快捷键客户端 `tuojianctl` 不链接 GPUI/Vulkan/GTK/clap/regex，仅数毫秒即可把 JSON 投递给常驻守护进程。
 
 **交接用 `execv` 而不是 `spawn`**：守护进程记录它启动的子进程 pid，并向该 pid 发 `SIGUSR1` 结束长截图。`execv` 原地替换镜像，pid 跨交接存活。
 
-**守护进程住在 `vellum` 里**（`vellum daemon`）：`client::spawn_daemon()` 直接 re-exec `current_exe()`，只有一条路径要保持同步。
+**守护进程住在 `tuojian` 里**（`tuojian daemon`）：`client::spawn_daemon()` 直接 re-exec `current_exe()`，只有一条路径要保持同步。
 
 **动作生命周期单点串行化**：完成、启动与 shutdown 共用一把 lifecycle mutex。子进程退出时必须依次更新事件、恢复长截图光标、记录日志并按需通知。
 
 ### 命名空间隔离
 
-vellum 使用独立且稳定的命名空间：socket/lock 在 `$XDG_RUNTIME_DIR/vellum/`（可用 `VELLUM_RUNTIME_DIR` 覆盖）、unit 名 `vellum.service`/`vellum-tray.service`/`vellum-shortcuts.service`、配置 `~/.config/vellum/config.toml`。它不复用旧 Python `pngshot` 的运行期路径。
+tuojian 使用独立且稳定的命名空间：socket/lock 在 `$XDG_RUNTIME_DIR/tuojian/`（可用 `TUOJIAN_RUNTIME_DIR` 覆盖）、unit 名 `tuojian.service`/`tuojian-tray.service`/`tuojian-shortcuts.service`、配置 `~/.config/tuojian/config.toml`。它不复用旧 Python `pngshot` 的运行期路径。
 
-`~/.config/pngshot/config.toml` 作为**只读**回退，vellum 永不写入它。
+`~/.config/pngshot/config.toml` 作为**只读**回退，tuojian 永不写入它。
 
 ## 2. crate 划分
 
 8 个 workspace 成员。切分依据是「能不能在没有图形会话的情况下测试」。
 
 ```
-vellum-core    无 UI 地基：Rgb8、Rect、config、paths、grim 封装、剪贴板、通知、带超时的子进程、WM 能力抽象（platform.rs / compositor/）
-vellum-stitch  长截图算法。纯计算，无 IO 无 UI，可在 CI 里跑合成回归
-vellum-text    OCR + 翻译。纯计算 + HTTP/子进程，无 UI
-vellum-ipc     协议 + 客户端 + 守护进程。无 UI
-vellum-cli     `vellum` / `vellumctl` 两个 bin + doctor + 快捷键管理 + 版本发布管理器
-vellum-gpui    GPUI「古籍笺纸 · 乌丝栏」前端 + tiny-skia/cosmic-text 标注渲染 + 通用摄录控制笺
-vellum-ui      精简伴生宿主（仅 portal_shortcuts / handoff，无 GTK 窗口）
-vellum-tray    托盘，只依赖 core + ipc + ksni
+tuojian-core    无 UI 地基：Rgb8、Rect、config、paths、grim 封装、剪贴板、通知、带超时的子进程、WM 能力抽象（platform.rs / compositor/）
+tuojian-stitch  长截图算法。纯计算，无 IO 无 UI，可在 CI 里跑合成回归
+tuojian-text    OCR + 翻译。纯计算 + HTTP/子进程，无 UI
+tuojian-ipc     协议 + 客户端 + 守护进程。无 UI
+tuojian-cli     `tuojian` / `tuojianctl` 两个 bin + doctor + 快捷键管理 + 版本发布管理器
+tuojian-gpui    GPUI「古籍笺纸 · 乌丝栏」前端 + tiny-skia/cosmic-text 标注渲染 + 通用摄录控制笺
+tuojian-ui      精简伴生宿主（仅 portal_shortcuts / handoff，无 GTK 窗口）
+tuojian-tray    托盘，只依赖 core + ipc + ksni
 ```
 
-`vellum-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
+`tuojian-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
 
-> 下文 §3 起保留 `0.3.x` GTK4/Cairo 实现期的技术笔记供历史追溯；涉及前端 UI 与 `vellum-ui` 的当前实现以本节及 `crates/vellum-gpui/` 为准。
+> 下文 §3 起保留 `0.3.x` GTK4/Cairo 实现期的技术笔记供历史追溯；涉及前端 UI 与 `tuojian-ui` 的当前实现以本节及 `crates/tuojian-gpui/` 为准；历史版本名为 `vellum`。
 
 ## 3. 历史技术选型笔记（0.3.x）
 

@@ -63,9 +63,9 @@ jobs:
       - name: Test portal v1/v2 dispatch and shortcut service lifecycle on private D-Bus
         timeout-minutes: 5
         run: |
-          timeout 90s python3 tests/portal-shortcuts.py target/debug/vellum-ui --portal-version 1 --dispatch
-          timeout 90s python3 tests/portal-shortcuts.py target/debug/vellum-ui --portal-version 2 --dispatch
-          timeout 180s python3 tests/portal-shortcuts-lifecycle.py target/debug/vellum-ui
+          timeout 90s python3 tests/portal-shortcuts.py target/debug/tuojian-ui --portal-version 1 --dispatch
+          timeout 90s python3 tests/portal-shortcuts.py target/debug/tuojian-ui --portal-version 2 --dispatch
+          timeout 180s python3 tests/portal-shortcuts-lifecycle.py target/debug/tuojian-ui
 
       - name: Test KDE window targeting and user workflow wiring
         run: |

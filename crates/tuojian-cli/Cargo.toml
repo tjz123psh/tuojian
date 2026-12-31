@@ -1,0 +1,32 @@
+[package]
+name = "tuojian-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command line front end and control daemon entry point for tuojian"
+
+# The hot path binary is separate from the full CLI on purpose: niri runs it on
+# every keypress, so it must not pull in clap, regex or (later) GTK.
+[[bin]]
+name = "tuojian"
+path = "src/main.rs"
+
+[[bin]]
+name = "tuojianctl"
+path = "src/bin/tuojianctl.rs"
+
+[lib]
+name = "tuojian_cli"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tuojian-core.workspace = true
+tuojian-ipc.workspace = true

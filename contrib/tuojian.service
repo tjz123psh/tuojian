@@ -1,0 +1,14 @@
+[Unit]
+Description=tuojian screenshot control service
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@TUOJIAN_LAUNCHER@ daemon
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=3
+
+[Install]
+WantedBy=graphical-session.target

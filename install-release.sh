@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One-click install of the newest verified Vellum release.
+# One-click install of the newest verified Tuojian release.
 #
-#   curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/tjz123psh/tuojian/releases/latest/download/install.sh | bash
 #
 # It downloads the release bundle, verifies its SHA256, makes sure the runtime
 # libraries the packaged programs link against are present, and hands the
@@ -10,20 +10,20 @@
 #
 #   ... | bash -s -- --adopt-legacy     take over a verified older install
 #   ... | bash -s -- --no-deps          do not touch system packages
-#   VELLUM_RELEASE_TAG=v0.2.1           install one specific release
-#   VELLUM_RELEASE_REPO=owner/repo      another fork
-#   VELLUM_RELEASE_BASE=<url>           another download base (also file://)
+#   TUOJIAN_RELEASE_TAG=v0.2.1           install one specific release
+#   TUOJIAN_RELEASE_REPO=owner/repo      another fork
+#   TUOJIAN_RELEASE_BASE=<url>           another download base (also file://)
 set -eo pipefail
 
-REPO=${VELLUM_RELEASE_REPO:-tjz123psh/-Screenshot-Tool}
-TAG=${VELLUM_RELEASE_TAG:-latest}
-BASE=${VELLUM_RELEASE_BASE:-https://github.com/$REPO/releases}
+REPO=${TUOJIAN_RELEASE_REPO:-tjz123psh/tuojian}
+TAG=${TUOJIAN_RELEASE_TAG:-latest}
+BASE=${TUOJIAN_RELEASE_BASE:-https://github.com/$REPO/releases}
 URL="$BASE/$TAG/download"
-ASSET=vellum-linux-x86_64.tar.gz
-SKIP_DEPS=${VELLUM_SKIP_DEPS:-0}
+ASSET=tuojian-linux-x86_64.tar.gz
+SKIP_DEPS=${TUOJIAN_SKIP_DEPS:-0}
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'vellum: %s\n' "$*" >&2; exit 1; }
+die() { printf 'tuojian: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -ne 0 ] || die '请用普通用户运行：程序安装在你的主目录，不需要也不要使用 sudo'
 
@@ -58,7 +58,7 @@ package_for_library() {
 
 collect_missing_libraries() {
     local program
-    for program in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
+    for program in tuojian tuojianctl tuojian-ui tuojian-tray tuojian-gpui; do
         ldd "$BUNDLE/bin/$program" 2>/dev/null | awk '/not found/ {print $1}'
     done | sort -u
 }
@@ -77,17 +77,17 @@ command -v tar >/dev/null 2>&1 || die '需要 tar'
 command -v sha256sum >/dev/null 2>&1 || die '需要 sha256sum（coreutils）'
 
 umask 077
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/vellum-install.XXXXXX") || die '无法创建临时目录'
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tuojian-install.XXXXXX") || die '无法创建临时目录'
 cleanup() {
     # Exactly the directory created above; nothing else is ever removed.
     case "$TMP" in
-        */vellum-install.*)
-            [ -f "$TMP/.vellum-install" ] && rm -rf -- "$TMP"
+        */tuojian-install.*)
+            [ -f "$TMP/.tuojian-install" ] && rm -rf -- "$TMP"
             ;;
     esac
 }
 trap cleanup EXIT
-: > "$TMP/.vellum-install"
+: > "$TMP/.tuojian-install"
 
 # Everything that is not this script's own flag belongs to the version manager.
 PASS_THROUGH=()
@@ -110,9 +110,9 @@ say '校验和通过'
 tar -xzf "$TMP/$ASSET" -C "$TMP" || die '解压失败'
 # -print -quit instead of piping into head: under pipefail a fast-exiting head
 # can kill find with SIGPIPE and abort the install with no message at all.
-BUNDLE=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d -name 'vellum-*' -print -quit)
+BUNDLE=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d -name 'tuojian-*' -print -quit)
 [ -n "$BUNDLE" ] && [ -d "$BUNDLE" ] || die '发行包结构异常'
-for member in bin/vellum bin/vellumctl bin/vellum-ui bin/vellum-tray bin/vellum-gpui install.sh manifest.json; do
+for member in bin/tuojian bin/tuojianctl bin/tuojian-ui bin/tuojian-tray bin/tuojian-gpui install.sh manifest.json; do
     [ -e "$BUNDLE/$member" ] || die "发行包缺少 $member"
 done
 
@@ -272,7 +272,7 @@ case "$SESSION" in
             || say '提示：GNOME 缺少 portal 后端 xdg-desktop-portal-gnome，应用全局快捷键无法授权'
         ;;
     niri|sway|hyprland)
-        say '提示：当前 wlroots 会话没有 GlobalShortcuts 后端；请在合成器配置中绑定 vellum region（工作台「快捷键」页的兼容方式会写出同样的条目）'
+        say '提示：当前 wlroots 会话没有 GlobalShortcuts 后端；请在合成器配置中绑定 tuojian region（工作台「快捷键」页的兼容方式会写出同样的条目）'
         ;;
 esac
 
@@ -280,6 +280,6 @@ say "安装 $(basename "$BUNDLE")"
 bash "$BUNDLE/install.sh" "${PASS_THROUGH[@]}"
 status=$?
 if [ "$status" -eq 0 ]; then
-    say '完成。工作台：vellum panel　　状态：vellum release status'
+    say '完成。工作台：tuojian panel　　状态：tuojian release status'
 fi
 exit "$status"

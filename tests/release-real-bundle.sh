@@ -8,7 +8,7 @@ if [[ ${1:-} != --inside ]]; then
     ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
     unshare --user --map-root-user --pid --fork --mount-proc true || { echo 'native isolation unavailable; test not run' >&2; exit 77; }
     umask 077
-    TMP=$(mktemp -d "${TMPDIR:-/tmp}/vellum-real-bundle.XXXXXX")
+    TMP=$(mktemp -d "${TMPDIR:-/tmp}/tuojian-real-bundle.XXXXXX")
     trap 'rm -rf -- "$TMP"' EXIT
     printf 'owned native release fixture\n' > "$TMP/.fixture"
     mkdir -p "$TMP/home" "$TMP/runtime"
@@ -25,13 +25,13 @@ INSTALL="$TMP/install root"
 BIN="$TMP/public bin"
 CONFIG="$TMP/config space"
 DATA="$TMP/data space"
-mkdir -p "$CONFIG/vellum" "$CONFIG/niri" "$DATA/user-images" "$TMP/home/.local/state/vellum/recovery"
-printf 'user config sentinel\n' > "$CONFIG/vellum/config.toml"
+mkdir -p "$CONFIG/tuojian" "$CONFIG/niri" "$DATA/user-images" "$TMP/home/.local/state/tuojian/recovery"
+printf 'user config sentinel\n' > "$CONFIG/tuojian/config.toml"
 printf 'user bindings sentinel\n' > "$CONFIG/niri/config.kdl"
 printf 'user image sentinel\n' > "$DATA/user-images/keep.png"
-printf 'recovery sentinel\n' > "$TMP/home/.local/state/vellum/recovery/keep.png"
-sha256sum "$CONFIG/vellum/config.toml" "$CONFIG/niri/config.kdl" "$DATA/user-images/keep.png" "$TMP/home/.local/state/vellum/recovery/keep.png" > "$TMP/before"
-MANAGER="$BUNDLE/bin/vellum"
+printf 'recovery sentinel\n' > "$TMP/home/.local/state/tuojian/recovery/keep.png"
+sha256sum "$CONFIG/tuojian/config.toml" "$CONFIG/niri/config.kdl" "$DATA/user-images/keep.png" "$TMP/home/.local/state/tuojian/recovery/keep.png" > "$TMP/before"
+MANAGER="$BUNDLE/bin/tuojian"
 ARGS=(--root "$INSTALL" --bin-dir "$BIN" --config-dir "$CONFIG" --data-dir "$DATA")
 "$MANAGER" release install --bundle "$BUNDLE" --no-activate --json "${ARGS[@]}" > "$TMP/install.json"
 python3 - "$TMP/install.json" "$BUNDLE/manifest.json" <<'PY'
@@ -40,18 +40,18 @@ r=json.load(open(sys.argv[1]));m=json.load(open(sys.argv[2]))
 assert r['success'] is True and r['state']=='installed-pending-activation',r
 assert r['current']==m['release_id'],r
 PY
-for name in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
+for name in tuojian tuojianctl tuojian-ui tuojian-tray tuojian-gpui; do
     [[ -L "$BIN/$name" ]]
     "$BIN/$name" --build-info-json > "$TMP/$name.json"
 done
 python3 - "$BUNDLE/manifest.json" "$TMP" <<'PY'
 import json,sys,pathlib
 m=json.load(open(sys.argv[1]));r=pathlib.Path(sys.argv[2])
-for n in ['vellum','vellumctl','vellum-ui','vellum-tray','vellum-gpui']:
+for n in ['tuojian','tuojianctl','tuojian-ui','tuojian-tray','tuojian-gpui']:
     assert json.load(open(r/(n+'.json')))==m['build'],n
 PY
 # Defaults must come from the actual managed instance, not the unrelated HOME.
-"$BIN/vellum" release status --json > "$TMP/status.json"
+"$BIN/tuojian" release status --json > "$TMP/status.json"
 python3 - "$TMP/status.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]));assert r['state']=='installed-pending-activation',r
@@ -62,11 +62,11 @@ import json,os,pathlib,sys
 r=json.load(open(sys.argv[1]));m=json.load(open(sys.argv[2]));root=pathlib.Path(sys.argv[3])
 assert r['success'] is True and r['current'] is None,r
 assert not (root/'releases'/m['release_id']).exists(),'program version retained unexpectedly'
-for n in ['vellum','vellumctl','vellum-ui','vellum-tray','vellum-gpui']:
+for n in ['tuojian','tuojianctl','tuojian-ui','tuojian-tray','tuojian-gpui']:
     assert not os.path.lexists(pathlib.Path(sys.argv[4])/n),n
-for rel in ['systemd/user/vellum.service','systemd/user/vellum-tray.service','systemd/user/vellum-shortcuts.service','autostart/ai.vellum-shortcuts.desktop']:
+for rel in ['systemd/user/tuojian.service','systemd/user/tuojian-tray.service','systemd/user/tuojian-shortcuts.service','autostart/ai.tuojian-shortcuts.desktop']:
     assert not os.path.lexists(pathlib.Path(sys.argv[5])/rel),rel
-for rel in ['applications/ai.vellum.desktop','applications/ai.vellum-panel.desktop','dbus-1/services/ai.vellum.Shortcuts.service']:
+for rel in ['applications/ai.tuojian.desktop','applications/ai.tuojian-panel.desktop','dbus-1/services/ai.tuojian.Shortcuts.service']:
     assert not os.path.lexists(pathlib.Path(sys.argv[6])/rel),rel
 PY
 sha256sum -c "$TMP/before"

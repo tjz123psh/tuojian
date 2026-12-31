@@ -23,22 +23,22 @@
 ## 使用
 
 ```sh
-vellum region             # 区域截图
-vellum long               # 开始/完成长截图
-vellum pin-last           # 钉住剪贴板中的图片
-vellum panel              # 打开工作台与偏好设置
-vellum preview image.png  # 打开图片/长图查看器
-vellum recover list       # 列出交接失败后保留的恢复图片
-vellum recover open ID    # 按编号重新打开，仍保留恢复副本
-vellum recover discard ID # 明确删除指定恢复副本，不删除另存的图片
-vellum status             # 查看控制服务状态
-vellum doctor             # 完整环境诊断
-vellum shortcuts          # 查看应用全局快捷键的实际状态
-vellum shortcuts enable   # 启用并申请系统授权
-vellum shortcuts disable  # 停用应用绑定，不动旧桌面配置
-vellum shortcuts configure # 打开系统快捷键配置（需要接口版本2）
-vellum restart            # 重启控制服务
-vellum logs               # 查看服务日志
+tuojian region             # 区域截图
+tuojian long               # 开始/完成长截图
+tuojian pin-last           # 钉住剪贴板中的图片
+tuojian panel              # 打开工作台与偏好设置
+tuojian preview image.png  # 打开图片/长图查看器
+tuojian recover list       # 列出交接失败后保留的恢复图片
+tuojian recover open ID    # 按编号重新打开，仍保留恢复副本
+tuojian recover discard ID # 明确删除指定恢复副本，不删除另存的图片
+tuojian status             # 查看控制服务状态
+tuojian doctor             # 完整环境诊断
+tuojian shortcuts          # 查看应用全局快捷键的实际状态
+tuojian shortcuts enable   # 启用并申请系统授权
+tuojian shortcuts disable  # 停用应用绑定，不动旧桌面配置
+tuojian shortcuts configure # 打开系统快捷键配置（需要接口版本2）
+tuojian restart            # 重启控制服务
+tuojian logs               # 查看服务日志
 ```
 
 建议组合键（实际以系统授权返回为准）：
@@ -49,11 +49,11 @@ vellum logs               # 查看服务日志
 | `Mod+Shift+Print` | 开始或完成长截图 |
 | `Mod+Ctrl+Print` | 钉住剪贴板图片 |
 
-Vellum 通过 XDG GlobalShortcuts 注册并处理全局按键，首次在应用“快捷键”页启用，系统可能要求授权。应用显示系统实际绑定的组合键，不把建议值当作已生效。**桌面后端必须支持此接口；仅能枚举接口不等于能成功绑定。** KDE 由 xdg-desktop-portal-kde 提供该接口；KDE Plasma 6.8.1 实测 portal 返回版本 2，授权后 `vellum-shortcuts.service` 保持 active，组合键为 `Meta+Print` / `Meta+Shift+Print` / `Meta+Ctrl+Print`（以 `vellum shortcuts status` 为准）。本机 niri + GNOME portal 的历史拒绝记录见[兼容性与高速滚动记录](SHORTCUTS_AND_SPEED.md)。
+Tuojian 通过 XDG GlobalShortcuts 注册并处理全局按键，首次在应用“快捷键”页启用，系统可能要求授权。应用显示系统实际绑定的组合键，不把建议值当作已生效。**桌面后端必须支持此接口；仅能枚举接口不等于能成功绑定。** KDE 由 xdg-desktop-portal-kde 提供该接口；KDE Plasma 6.8.1 实测 portal 返回版本 2，授权后 `tuojian-shortcuts.service` 保持 active，组合键为 `Meta+Print` / `Meta+Shift+Print` / `Meta+Ctrl+Print`（以 `tuojian shortcuts status` 为准）。本机 niri + GNOME portal 的历史拒绝记录见[兼容性与高速滚动记录](SHORTCUTS_AND_SPEED.md)。
 
-旧配置不会自动删除。`vellum shortcuts legacy-list` 只读检查旧绑定；`install` / `remove` 子命令仅保留为显式传统兼容入口。版本化安装器不再自动写旧配置，即使环境中残留旧安装开关也不会恢复已移除的绑定。兼容示例在 `contrib/`：
+旧配置不会自动删除。`tuojian shortcuts legacy-list` 只读检查旧绑定；`install` / `remove` 子命令仅保留为显式传统兼容入口。版本化安装器不再自动写旧配置，即使环境中残留旧安装开关也不会恢复已移除的绑定。兼容示例在 `contrib/`：
 
-- `niri-vellum.kdl`（KDE 使用系统快捷键授权，不写入配置文件）
+- `niri-tuojian.kdl`（KDE 使用系统快捷键授权，不写入配置文件）
 
 ## 钉图
 
@@ -61,9 +61,9 @@ Vellum 通过 XDG GlobalShortcuts 注册并处理全局按键，首次在应用�
 
 ## 长截图
 
-Wayland 普通应用无法安全合成全局滚轮事件，所以 vellum 不做自动滚动：
+Wayland 普通应用无法安全合成全局滚轮事件，所以 tuojian 不做自动滚动：
 
-1. 执行 `vellum long`、在选区工具栏点击「长图」，或使用已授权/配置的长截图快捷键；
+1. 执行 `tuojian long`、在选区工具栏点击「长图」，或使用已授权/配置的长截图快捷键；
 2. 框选目标区域后自动呈现 4 条穿透式「乌丝朱砂」外置边框（严格置于选区外侧，绝不入镜）；
 3. 手动垂直滚动目标窗口；控制笺按「右 → 左 → 下 → 上（底边锚定，展开不压选区）→ 紧凑横条 → 紧凑竖条 → 隐藏」停靠，支持暂停/继续与「览卷/收卷」实时卷尾预览；
 4. 再次执行同一动作完成，或在控制笺聚焦时按 `Enter`（`Space` 暂停/继续、`p` 览卷/收卷、`Esc` 取消）；
@@ -76,19 +76,19 @@ Wayland 普通应用无法安全合成全局滚轮事件，所以 vellum 不做�
 主配置文件：
 
 ```text
-~/.config/vellum/config.toml
+~/.config/tuojian/config.toml
 ```
 
-示例见 [`config.toml.example`](../config.toml.example)。如果该文件不存在，vellum 会使用内置默认值；为便于旧用户迁移，也会只读回退到 `~/.config/pngshot/config.toml`，绝不会写入旧路径。
+示例见 [`config.toml.example`](../config.toml.example)。如果该文件不存在，tuojian 会使用内置默认值；为便于旧用户迁移，也会只读回退到 `~/.config/pngshot/config.toml`，绝不会写入旧路径。
 
 ### 设置面板
 
 “通用 → 开机后自启”只在点击“保存更改”后生效，不停止当前截图；关闭选择在升级与回退后保留。OCR / 翻译结果默认 640×460，可调整浮窗大小；独立文字结果关闭后不会自动再开图片工作台。
 
-托盘主点击或右键菜单选「打开工作台」，也可以执行 `vellum panel`。显式打开工作台会补启当前会话缺失的托盘，不改变「开机后自启」选择；「退出托盘」仍可正常退出，下一次打开工作台才恢复。默认展示工作台，提供区域截图、长截图和钉图入口；设置分为截图输出、识别翻译、模型接口三个页面。`Ctrl+0` 返回工作台，保留 `Ctrl+1` 模型接口、`Ctrl+2` 识别翻译、`Ctrl+3` 截图输出；`Ctrl+S` 保存、`Esc` 关闭。从工作台开始截图前会先关闭窗口，有未保存更改时先询问，避免工作台入镜或默默丢失设置。
+托盘主点击或右键菜单选「打开工作台」，也可以执行 `tuojian panel`。显式打开工作台会补启当前会话缺失的托盘，不改变「开机后自启」选择；「退出托盘」仍可正常退出，下一次打开工作台才恢复。默认展示工作台，提供区域截图、长截图和钉图入口；设置分为截图输出、识别翻译、模型接口三个页面。`Ctrl+0` 返回工作台，保留 `Ctrl+1` 模型接口、`Ctrl+2` 识别翻译、`Ctrl+3` 截图输出；`Ctrl+S` 保存、`Esc` 关闭。从工作台开始截图前会先关闭窗口，有未保存更改时先询问，避免工作台入镜或默默丢失设置。
 
 - **模型接入**
-  - 接口：根地址（`base_url`）、密钥、密钥所在的环境变量名、单次请求超时、HTTP 代理；「测试连接」会请求 `/models` 验证地址与密钥。密钥优先取这里填的值，其次取指定的环境变量，最后回退 `VELLUM_API_KEY` / `OPENAI_API_KEY`；本机地址（如 Ollama）可以完全不填密钥。
+  - 接口：根地址（`base_url`）、密钥、密钥所在的环境变量名、单次请求超时、HTTP 代理；「测试连接」会请求 `/models` 验证地址与密钥。密钥优先取这里填的值，其次取指定的环境变量，最后回退 `TUOJIAN_API_KEY` / `OPENAI_API_KEY`；本机地址（如 Ollama）可以完全不填密钥。
   - 模型：点「获取模型」从接口读回真实模型名，填进「翻译模型」和「OCR 视觉模型」两个选择器。选择器**既能点选也能手写**：右侧按钮展开可搜索的列表，点一行即填入；手写的名字如果不在获取到的列表里，面板会立刻标红提示（这是最常见的一类 404 来源）。
 - **识别与翻译**：目标语言、备用模型；OCR 引擎二选一（内置 Tesseract / API 视觉模型）、Tesseract 语言包、图像预处理、放大倍数、视觉模型超时。
 - **截图与输出**：「截图后保存 / 复制」开关；复制开关只控制普通截图，长图完成后默认自动复制。较长页面可上下滚动，底部保存操作固定可达。
@@ -104,7 +104,7 @@ Wayland 普通应用无法安全合成全局滚轮事件，所以 vellum 不做�
 - 翻译：把待翻译文本作为一条 user 消息发出，只有被上游明确拒绝（4xx/5xx 且服务端说明原因）时才按 `fallback_models` 换下一个模型；网络或本机错误不会把整组模型重试一遍。结果窗口底部会显示这次用的是哪个模型（原文已是目标语言时也会说明）。
 - API OCR：把选区 PNG 以 data URL 放进消息里，要求模型"只输出图片中的文字"。模型留空时复用 `[llm].model`。
 
-密钥建议放在环境变量里（`VELLUM_API_KEY`，或配置中 `api_key_env` 指定的名字）；直接写进 `config.toml` 也可用，但文件是明文。
+密钥建议放在环境变量里（`TUOJIAN_API_KEY`，或配置中 `api_key_env` 指定的名字）；直接写进 `config.toml` 也可用，但文件是明文。
 
 **两种常见失败与对策**：
 
@@ -116,22 +116,22 @@ Wayland 普通应用无法安全合成全局滚轮事件，所以 vellum 不做�
 其他路径：
 
 ```text
-~/.config/vellum/tray.json             托盘保存/复制偏好
-~/.local/state/vellum/service.log       服务日志
+~/.config/tuojian/tray.json             托盘保存/复制偏好
+~/.local/state/tuojian/service.log       服务日志
 ~/Pictures/Screenshots/                 截图输出
-$XDG_RUNTIME_DIR/vellum/control.sock    用户私有控制 socket
+$XDG_RUNTIME_DIR/tuojian/control.sock    用户私有控制 socket
 ```
 
 常用运行期覆盖：
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `VELLUM_RUNTIME_DIR` | 覆盖 runtime/socket 目录，主要用于测试隔离 |
-| `VELLUM_RENDERER` | 覆盖 overlay 默认使用的 Cairo GSK renderer |
-| `VELLUM_TRACE` | 输出 `vellum-ui` 启动阶段打点；**变量存在即启用**（写成 `0` 也生效） |
-| `VELLUM_OCR_TRACE=1` | 输出 OCR 候选、PSM、耗时和置信度（不输出识别文本）；**必须精确为 `1`** |
-| `VELLUM_LONGSHOT_TRACE=1` | 输出长截图生命周期、队列和拼接数值 trace；不记录像素或运行期文本；**必须精确为 `1`** |
-| `VELLUM_LONGSHOT_BACKEND=grim` | 仅 niri/其他 wlroots 调试用；KDE 忽略此覆盖并固定走 ScreenShot2                      |
-| `VELLUM_ICON_PATH` | 覆盖托盘图标目录 |
-| `VELLUM_API_KEY` | 模型接口密钥（默认读取的名字；也可在 `[api] api_key_env` 里改成别的变量） |
+| `TUOJIAN_RUNTIME_DIR` | 覆盖 runtime/socket 目录，主要用于测试隔离 |
+| `TUOJIAN_RENDERER` | 覆盖 overlay 默认使用的 Cairo GSK renderer |
+| `TUOJIAN_TRACE` | 输出 `tuojian-ui` 启动阶段打点；**变量存在即启用**（写成 `0` 也生效） |
+| `TUOJIAN_OCR_TRACE=1` | 输出 OCR 候选、PSM、耗时和置信度（不输出识别文本）；**必须精确为 `1`** |
+| `TUOJIAN_LONGSHOT_TRACE=1` | 输出长截图生命周期、队列和拼接数值 trace；不记录像素或运行期文本；**必须精确为 `1`** |
+| `TUOJIAN_LONGSHOT_BACKEND=grim` | 仅 niri/其他 wlroots 调试用；KDE 忽略此覆盖并固定走 ScreenShot2                      |
+| `TUOJIAN_ICON_PATH` | 覆盖托盘图标目录 |
+| `TUOJIAN_API_KEY` | 模型接口密钥（默认读取的名字；也可在 `[api] api_key_env` 里改成别的变量） |
 | `OPENAI_API_KEY` | 后备密钥变量，兼容只设置了它的旧配置 |

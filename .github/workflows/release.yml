@@ -41,7 +41,7 @@ jobs:
             echo "RELEASE_TAG=${{ inputs.tag }}"
             echo "WORKFLOW_REF=$GITHUB_REF"
             echo "WORKFLOW_SHA=$GITHUB_SHA"
-            echo "OUTPUT_DIR=$RUNNER_TEMP/vellum-release"
+            echo "OUTPUT_DIR=$RUNNER_TEMP/tuojian-release"
           } >> "$GITHUB_ENV"
 
       - name: Validate fixed tag input
@@ -105,42 +105,42 @@ jobs:
       - name: Test release portal v1/v2 dispatch and shortcut service lifecycle on private D-Bus
         timeout-minutes: 5
         run: |
-          timeout 90s python3 tests/portal-shortcuts.py target/release/vellum-ui --portal-version 1 --dispatch
-          timeout 90s python3 tests/portal-shortcuts.py target/release/vellum-ui --portal-version 2 --dispatch
-          timeout 180s python3 tests/portal-shortcuts-lifecycle.py target/release/vellum-ui
+          timeout 90s python3 tests/portal-shortcuts.py target/release/tuojian-ui --portal-version 1 --dispatch
+          timeout 90s python3 tests/portal-shortcuts.py target/release/tuojian-ui --portal-version 2 --dispatch
+          timeout 180s python3 tests/portal-shortcuts-lifecycle.py target/release/tuojian-ui
 
       - name: Package clean fixed-tag binaries
         shell: bash
         run: |
           # Make a rejected candidate diagnosable from the log alone.
-          ./target/release/vellum --build-info-json
+          ./target/release/tuojian --build-info-json
           python3 tools/package_release.py --root . --bin-dir target/release \
             --output "$OUTPUT_DIR/bundle" --release-tag "$RELEASE_TAG" \
-            --archive "$OUTPUT_DIR/vellum-$RELEASE_TAG-arch-x86_64.tar.gz"
+            --archive "$OUTPUT_DIR/tuojian-$RELEASE_TAG-arch-x86_64.tar.gz"
           # Stable names: releases/latest/download/<name> must never change, and
           # the checksum must verify the name it is published under.
-          cp "$OUTPUT_DIR/vellum-$RELEASE_TAG-arch-x86_64.tar.gz" \
-             "$OUTPUT_DIR/vellum-linux-x86_64.tar.gz"
-          ( cd "$OUTPUT_DIR" && sha256sum vellum-linux-x86_64.tar.gz \
-              > vellum-linux-x86_64.tar.gz.sha256 )
-          grep -q "vellum-linux-x86_64.tar.gz" "$OUTPUT_DIR/vellum-linux-x86_64.tar.gz.sha256"
+          cp "$OUTPUT_DIR/tuojian-$RELEASE_TAG-arch-x86_64.tar.gz" \
+             "$OUTPUT_DIR/tuojian-linux-x86_64.tar.gz"
+          ( cd "$OUTPUT_DIR" && sha256sum tuojian-linux-x86_64.tar.gz \
+              > tuojian-linux-x86_64.tar.gz.sha256 )
+          grep -q "tuojian-linux-x86_64.tar.gz" "$OUTPUT_DIR/tuojian-linux-x86_64.tar.gz.sha256"
           cp install-release.sh "$OUTPUT_DIR/install.sh"
 
       - name: Attach build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            ${{ runner.temp }}/vellum-release/vellum-linux-x86_64.tar.gz
-            ${{ runner.temp }}/vellum-release/vellum-${{ inputs.tag }}-arch-x86_64.tar.gz
+            ${{ runner.temp }}/tuojian-release/tuojian-linux-x86_64.tar.gz
+            ${{ runner.temp }}/tuojian-release/tuojian-${{ inputs.tag }}-arch-x86_64.tar.gz
 
       - name: Upload the verified candidate as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vellum-${{ inputs.tag }}-arch-x86_64
+          name: tuojian-${{ inputs.tag }}-arch-x86_64
           path: |
-            ${{ runner.temp }}/vellum-release/*.tar.gz
-            ${{ runner.temp }}/vellum-release/*.sha256
-            ${{ runner.temp }}/vellum-release/install.sh
+            ${{ runner.temp }}/tuojian-release/*.tar.gz
+            ${{ runner.temp }}/tuojian-release/*.sha256
+            ${{ runner.temp }}/tuojian-release/install.sh
           if-no-files-found: error
           retention-days: 14
 
@@ -158,36 +158,36 @@ jobs:
             echo "一键安装："
             echo
             echo '```sh'
-            echo "curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/download/install.sh | bash"
+            echo "curl -fsSL https://github.com/tjz123psh/tuojian/releases/latest/download/install.sh | bash"
             echo '```'
             echo
             echo "从旧式 0.1.x 迁移时加 --adopt-legacy（会先完整备份旧程序）："
             echo
             echo '```sh'
-            echo "curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/download/install.sh | bash -s -- --adopt-legacy"
+            echo "curl -fsSL https://github.com/tjz123psh/tuojian/releases/latest/download/install.sh | bash -s -- --adopt-legacy"
             echo '```'
             echo
             echo "回退与卸载："
             echo
             echo '```sh'
-            echo "vellum release status --json"
-            echo "vellum release rollback"
-            echo "vellum release uninstall --yes"
+            echo "tuojian release status --json"
+            echo "tuojian release rollback"
+            echo "tuojian release uninstall --yes"
             echo '```'
             echo
-            echo "校验：下载 vellum-linux-x86_64.tar.gz.sha256 后执行 sha256sum -c；校验和只证明传输完整与包内一致，不单独证明发布者身份，本工作流同时附构建来源证明。"
+            echo "校验：下载 tuojian-linux-x86_64.tar.gz.sha256 后执行 sha256sum -c；校验和只证明传输完整与包内一致，不单独证明发布者身份，本工作流同时附构建来源证明。"
           } > "$notes"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "release $RELEASE_TAG already exists; attaching verified assets"
           else
             gh release create "$RELEASE_TAG" \
-              --title "Vellum $RELEASE_TAG" \
+              --title "Tuojian $RELEASE_TAG" \
               --verify-tag \
               --notes-file "$notes" \
               --generate-notes
           fi
           gh release upload "$RELEASE_TAG" --clobber \
-            "$OUTPUT_DIR/vellum-linux-x86_64.tar.gz" \
-            "$OUTPUT_DIR/vellum-linux-x86_64.tar.gz.sha256" \
+            "$OUTPUT_DIR/tuojian-linux-x86_64.tar.gz" \
+            "$OUTPUT_DIR/tuojian-linux-x86_64.tar.gz.sha256" \
             "$OUTPUT_DIR/install.sh"
           gh release view "$RELEASE_TAG" --json assets --jq ".assets[].name" | sort

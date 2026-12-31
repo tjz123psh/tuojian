@@ -1,13 +1,13 @@
-# vellum 配置示例。
-# 复制到 ~/.config/vellum/config.toml 后按需修改；所有字段都可省略。
-# 图形化的设置面板（托盘菜单「设置面板」或 `vellum panel`）会写入同一份文件。
+# tuojian 配置示例。
+# 复制到 ~/.config/tuojian/config.toml 后按需修改；所有字段都可省略。
+# 图形化的设置面板（托盘菜单「设置面板」或 `tuojian panel`）会写入同一份文件。
 
 [api]
 # 任何 OpenAI 兼容服务都可以：OpenAI、DeepSeek、OpenRouter、Ollama、vLLM、LM Studio...
 # 只填到 /v1 为止，不要带 /chat/completions。
 base_url = "https://api.openai.com/v1"
-# 密钥优先读这个环境变量；留空则依次尝试 VELLUM_API_KEY、OPENAI_API_KEY。
-api_key_env = "VELLUM_API_KEY"
+# 密钥优先读这个环境变量；留空则依次尝试 TUOJIAN_API_KEY、OPENAI_API_KEY。
+api_key_env = "TUOJIAN_API_KEY"
 # 也可以直接写在这里（文件权限 0600，但仍是明文，不推荐）。
 api_key = ""
 # 单次请求超时（秒）。

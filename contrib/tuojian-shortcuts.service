@@ -1,0 +1,15 @@
+[Unit]
+Description=Tuojian global keyboard shortcuts
+PartOf=graphical-session.target
+After=graphical-session.target xdg-desktop-portal.service
+
+[Service]
+Type=dbus
+BusName=ai.tuojian.Shortcuts
+ExecStart=@TUOJIAN_LAUNCHER@ shortcuts run
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=3
+
+[Install]
+WantedBy=graphical-session.target

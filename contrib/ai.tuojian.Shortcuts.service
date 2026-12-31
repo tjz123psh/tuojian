@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=ai.tuojian.Shortcuts
+Exec=@TUOJIAN_LAUNCHER@ shortcuts run
+SystemdService=tuojian-shortcuts.service

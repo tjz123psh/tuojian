@@ -1,8 +1,8 @@
-# vellum
+# tuojian（拓笺）
 
-[![CI](https://github.com/tjz123psh/-Screenshot-Tool/actions/workflows/ci.yml/badge.svg)](https://github.com/tjz123psh/-Screenshot-Tool/actions/workflows/ci.yml)
+[![CI](https://github.com/tjz123psh/tuojian/actions/workflows/ci.yml/badge.svg)](https://github.com/tjz123psh/tuojian/actions/workflows/ci.yml)
 
-面向 Arch Linux / Wayland 的原生截图工具，采用 Rust + **GPUI**「古籍笺纸 · 乌丝栏」单主题前端（`vellum-gpui`），零毛玻璃，纯 Rust 标注渲染管线。
+面向 Arch Linux / Wayland 的原生截图工具，采用 Rust + **GPUI**「古籍笺纸 · 乌丝栏」单主题前端（`tuojian-gpui`），零毛玻璃，纯 Rust 标注渲染管线。
 
 [使用手册](<docs/USAGE.md>) · [全部文档](<docs/README.md>) · [开发与发布](<docs/DEVELOPMENT.md>) · [贡献约定](<CONTRIBUTING.md>) · [更新记录](<CHANGELOG.md>)
 
@@ -22,7 +22,7 @@
 ## 系统要求
 
 - 当前发行目标：Arch Linux x86_64、Wayland（单输出主流程已实机验收于 niri 1920×1080 `scale=1`；多输出、混合缩放与 HDR 尚未复测）。
-- 图形与桌面运行库：`wayland`、`libxkbcommon`、`libxkbcommon-x11`、`fontconfig`、`freetype2`、`vulkan-icd-loader`，以及 `vellum-ui` 伴生进程（`shortcuts-service` / `recover-*`）使用的 `gtk4`（不再需要 `gtk4-layer-shell`）。
+- 图形与桌面运行库：`wayland`、`libxkbcommon`、`libxkbcommon-x11`、`fontconfig`、`freetype2`、`vulkan-icd-loader`，以及 `tuojian-ui` 伴生进程（`shortcuts-service` / `recover-*`）使用的 `gtk4`（不再需要 `gtk4-layer-shell`）。
 - 外部工具：`wl-clipboard`、`libnotify`、`grim`（wlroots 会话）与 Tesseract（含 `eng` / `chi_sim` 语言包）。
 - 普通用户无需 Rust 工具链，无需在本机编译。API OCR 与翻译需要自行配置兼容服务；本地 OCR 不需要外部服务。
 
@@ -31,7 +31,7 @@
 ### 一键安装与升级
 
 ```sh
-curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/tjz123psh/tuojian/releases/latest/download/install.sh | bash
 ```
 
 脚本下载发行包、校验 SHA256，检查并补齐系统依赖（运行库与 `wl-copy`、`notify-send`、`tesseract` 语言包、以及 wlroots 会话需要的 `grim`），全部就绪后交给版本管理器安装，**不从源码构建，也不写入合成器快捷键配置**。Arch 缺包时会询问提权，取消或补齐失败则不开始安装。`--no-deps` 可跳过全部系统包处理。
@@ -39,12 +39,12 @@ curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/downloa
 ### 管理已安装版本
 
 ```sh
-vellum --version
-vellum build-info --json
-vellum release status --json
-vellum release rollback
-vellum release repair
-vellum release uninstall --yes
+tuojian --version
+tuojian build-info --json
+tuojian release status --json
+tuojian release rollback
+tuojian release repair
+tuojian release uninstall --yes
 ```
 
 回退只切换程序和资源，不用旧配置覆盖新设置。截图、设置、恢复图片和用户改动不会被当作缓存删除。发行清单与故障恢复见 [发布格式](<docs/RELEASE_FORMAT.md>)。
@@ -52,27 +52,27 @@ vellum release uninstall --yes
 ## 使用
 
 ```sh
-vellum region             # 区域截图（vellum-gpui）
-vellum long               # 开始/完成长截图（vellum-gpui）
-vellum pin-last           # 钉住剪贴板图片（vellum-gpui）
-vellum panel              # 打开工作台与设置（vellum-gpui）
-vellum preview image.png  # 打开「展卷」查看器（vellum-gpui）
-vellum recover list       # 查看待恢复图片（vellum-ui 伴生）
-vellum status             # 当前截图服务状态
-vellum doctor             # 环境诊断
+tuojian region             # 区域截图（tuojian-gpui）
+tuojian long               # 开始/完成长截图（tuojian-gpui）
+tuojian pin-last           # 钉住剪贴板图片（tuojian-gpui）
+tuojian panel              # 打开工作台与设置（tuojian-gpui）
+tuojian preview image.png  # 打开「展卷」查看器（tuojian-gpui）
+tuojian recover list       # 查看待恢复图片（tuojian-ui 伴生）
+tuojian status             # 当前截图服务状态
+tuojian doctor             # 环境诊断
 ```
 
 完整命令、快捷键、模型配置与故障排查见 [使用手册](<docs/USAGE.md>)。
 
 ## 配置和文件位置
 
-配置模板为 [config.toml.example](<config.toml.example>)；默认配置在 `~/.config/vellum/config.toml`，程序版本在 `~/.local/lib/vellum`（5 个可执行文件：`vellum`、`vellumctl`、`vellum-gpui`、`vellum-tray`、`vellum-ui`），日志在 `~/.local/state/vellum/service.log`。
+配置模板为 [config.toml.example](<config.toml.example>)；默认配置在 `~/.config/tuojian/config.toml`，程序版本在 `~/.local/lib/tuojian`（5 个可执行文件：`tuojian`、`tuojianctl`、`tuojian-gpui`、`tuojian-tray`、`tuojian-ui`），日志在 `~/.local/state/tuojian/service.log`。
 
 ## 仓库结构
 
 | 目录或入口 | 内容 |
 | --- | --- |
-| [crates](<crates/>) | 8 个 Rust crate（新增 `vellum-gpui`；`vellum-ui` 已精简为快捷键 portal 与恢复宿主） |
+| [crates](<crates/>) | 8 个 Rust crate（新增 `tuojian-gpui`；`tuojian-ui` 已精简为快捷键 portal 与恢复宿主） |
 | [contrib](<contrib/>) | 发行模板、systemd 服务、图标与显式桌面配置示例 |
 | [tests](<tests/>) | 安装器、发布包、portal 与故障路径测试 |
 | [tools](<tools/>) | 打包、OCR 合成回归与辅助工具 |

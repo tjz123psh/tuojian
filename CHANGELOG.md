@@ -4,6 +4,8 @@ All notable changes to vellum are documented here. The Rust rewrite starts a new
 
 ## [0.4.0] - 2026-12-31
 
+> 项目与仓库自本版本起由 `vellum` / `tjz123psh/-Screenshot-Tool` 全量更名为 **`tuojian`（拓笺）** / `tjz123psh/tuojian`（crate、二进制、systemd 单元、DBus/桌面 ID、XDG 配置/状态路径与 `TUOJIAN_*` 环境变量同步迁移）。
+
 ### Added
 - New GPUI frontend (`crates/vellum-gpui`, `gpui =0.3.0` / `gpui-kit =1.2.0`) featuring the single **「古籍笺纸 · 乌丝栏」** Xuan Paper design language (procedural bamboo-laid paper texture, double-rule ink borders, cinnabar seals, zero frosted glass).
 - Native `zwlr_layer_shell_v1` `Overlay` region capture (with fullscreen fallback), parallel `grim` startup prefetch, and capability-based platform abstractions in `vellum-core::platform` (`WindowControl`, `CaptureBackend`, `ShortcutProvider`).
@@ -244,8 +246,8 @@ All notable changes to vellum are documented here. The Rust rewrite starts a new
 - Approximately 0.15 seconds for the 101-frame 900×700 long-shot benchmark.
 - Approximately 0.04 milliseconds p50 for local control-socket ping/status round trips.
 
-[Unreleased]: https://github.com/tjz123psh/-Screenshot-Tool/compare/v0.3.1...HEAD
-[0.3.1]: https://github.com/tjz123psh/-Screenshot-Tool/releases/tag/v0.3.1
-[0.1.2]: https://github.com/tjz123psh/-Screenshot-Tool/releases/tag/v0.1.2
-[0.1.1]: https://github.com/tjz123psh/-Screenshot-Tool/releases/tag/v0.1.1
-[0.1.0]: https://github.com/tjz123psh/-Screenshot-Tool/releases/tag/v0.1.0
+[Unreleased]: https://github.com/tjz123psh/tuojian/compare/v0.3.8...HEAD
+[0.3.1]: https://github.com/tjz123psh/tuojian/releases/tag/v0.3.1
+[0.1.2]: https://github.com/tjz123psh/tuojian/releases/tag/v0.1.2
+[0.1.1]: https://github.com/tjz123psh/tuojian/releases/tag/v0.1.1
+[0.1.0]: https://github.com/tjz123psh/tuojian/releases/tag/v0.1.0

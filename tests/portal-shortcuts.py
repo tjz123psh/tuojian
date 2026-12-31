@@ -20,8 +20,8 @@ from gi.repository import Gio, GLib
 PORTAL = 'org.freedesktop.portal.Desktop'
 ROOT = '/org/freedesktop/portal/desktop'
 IFACE = 'org.freedesktop.portal.GlobalShortcuts'
-APP = 'ai.vellum.Shortcuts'
-APP_PATH = '/ai/vellum/Shortcuts'
+APP = 'ai.tuojian.Shortcuts'
+APP_PATH = '/ai/tuojian/Shortcuts'
 XML = '''<node><interface name="org.freedesktop.portal.GlobalShortcuts">
 <property name="version" type="u" access="read"/>
 <method name="CreateSession"><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
@@ -45,26 +45,26 @@ def wait_for(predicate, description):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('binary', nargs='?', default='target/release/vellum-ui')
-parser.add_argument('--dispatch', action='store_true', help='also run the real vellumctl against an isolated capture server')
+parser.add_argument('binary', nargs='?', default='target/release/tuojian-ui')
+parser.add_argument('--dispatch', action='store_true', help='also run the real tuojianctl against an isolated capture server')
 parser.add_argument('--portal-version', type=int, choices=[1, 2], default=2)
 options = parser.parse_args()
 workspace_binary = Path(options.binary).resolve()
-scratch = tempfile.TemporaryDirectory(prefix='vellum-portal-', dir='/tmp')
+scratch = tempfile.TemporaryDirectory(prefix='tuojian-portal-', dir='/tmp')
 root = Path(scratch.name)
-for directory in ['bin', 'home', 'config/vellum', 'state', 'data', 'runtime', 'control']:
+for directory in ['bin', 'home', 'config/tuojian', 'state', 'data', 'runtime', 'control']:
     (root / directory).mkdir(parents=True, exist_ok=True)
 (root / 'runtime').chmod(0o700)
 # Real UI and fast client, but a harmless sentinel instead of the full CLI.
 # Even an unexpected socket failure cannot escape into a graphical capture.
-shutil.copy2(workspace_binary, root / 'bin/vellum-ui')
-shutil.copy2(workspace_binary.with_name('vellumctl'), root / 'bin/vellumctl')
+shutil.copy2(workspace_binary, root / 'bin/tuojian-ui')
+shutil.copy2(workspace_binary.with_name('tuojianctl'), root / 'bin/tuojianctl')
 fallback_marker = root / 'unexpected-fallback'
-(root / 'bin/vellum').write_text(chr(10).join(['#!/bin/sh', 'printf fallback > ' + shlex.quote(str(fallback_marker)), 'exit 17', '']))
-(root / 'bin/vellum').chmod(0o700)
-(root / 'config/vellum/tray.json').write_text(json.dumps({'save': False, 'copy': False}))
-build = json.loads(subprocess.check_output([str(root / 'bin/vellumctl'), '--build-info-json'], text=True, timeout=5))
-assert json.loads(subprocess.check_output([str(root / 'bin/vellum-ui'), '--build-info-json'], text=True, timeout=5)) == build
+(root / 'bin/tuojian').write_text(chr(10).join(['#!/bin/sh', 'printf fallback > ' + shlex.quote(str(fallback_marker)), 'exit 17', '']))
+(root / 'bin/tuojian').chmod(0o700)
+(root / 'config/tuojian/tray.json').write_text(json.dumps({'save': False, 'copy': False}))
+build = json.loads(subprocess.check_output([str(root / 'bin/tuojianctl'), '--build-info-json'], text=True, timeout=5))
+assert json.loads(subprocess.check_output([str(root / 'bin/tuojian-ui'), '--build-info-json'], text=True, timeout=5)) == build
 identity = {'build_id': build['build_id'], 'ipc_schema': build['ipc_schema'], 'managed': False}
 capture_requests = []
 capture_pings = []
@@ -155,7 +155,7 @@ try:
     def on_method(conn, sender, path, interface, method, parameters, invocation):
         values = parameters.unpack()
         if method == 'Register':
-            assert values[0] == 'ai.vellum'
+            assert values[0] == 'ai.tuojian'
             invocation.return_value(GLib.Variant('()', ()))
             return
         if method == 'Close':
@@ -199,11 +199,11 @@ try:
         'DBUS_SESSION_BUS_ADDRESS': address,
         'HOME': str(root / 'home'), 'XDG_CONFIG_HOME': str(root / 'config'),
         'XDG_STATE_HOME': str(root / 'state'), 'XDG_DATA_HOME': str(root / 'data'),
-        'XDG_RUNTIME_DIR': str(root / 'runtime'), 'VELLUM_RUNTIME_DIR': str(root / 'control'),
+        'XDG_RUNTIME_DIR': str(root / 'runtime'), 'TUOJIAN_RUNTIME_DIR': str(root / 'control'),
         'PATH': str(root / 'bin'), 'LANG': 'C.UTF-8',
-        'VELLUM_SHORTCUTS_TEST': '0' if options.dispatch else '1',
+        'TUOJIAN_SHORTCUTS_TEST': '0' if options.dispatch else '1',
     }
-    service = subprocess.Popen([str(root / 'bin/vellum-ui'), 'shortcuts-service'], env=env,
+    service = subprocess.Popen([str(root / 'bin/tuojian-ui'), 'shortcuts-service'], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def has_app():
@@ -335,7 +335,7 @@ try:
     assert not capture_errors, capture_errors
     assert not fallback_marker.exists(), 'no test is allowed to launch a graphical fallback'
     if options.dispatch:
-        preference = root / 'config/vellum/shortcuts.json'
+        preference = root / 'config/tuojian/shortcuts.json'
         assert json.loads(preference.read_text())['enabled'] is False
         assert preference.stat().st_mode & 0o777 == 0o600
         assert len(capture_requests) == 4, 'unknown/session-mismatched keys must not launch actions'
@@ -345,20 +345,20 @@ try:
         release = root / 'managed/releases' / build['build_id']
         (release / 'bin').mkdir(parents=True)
         (release / 'generated').mkdir()
-        shutil.copy2(root / 'bin/vellumctl', release / 'bin/vellumctl')
-        shutil.copy2(root / 'bin/vellum', release / 'bin/vellum')
+        shutil.copy2(root / 'bin/tuojianctl', release / 'bin/tuojianctl')
+        shutil.copy2(root / 'bin/tuojian', release / 'bin/tuojian')
         (release / 'manifest.json').write_text(json.dumps({
-            'format': 'vellum-release-v1', 'release_id': build['build_id'],
+            'format': 'tuojian-release-v1', 'release_id': build['build_id'],
             'version': build['version'], 'build': build, 'files': []}))
         (release / 'installed.json').write_text(json.dumps({
-            'format': 'vellum-installed-v1', 'release_id': build['build_id'],
+            'format': 'tuojian-installed-v1', 'release_id': build['build_id'],
             'build_id': build['build_id'], 'generated': []}))
         managed = dict(identity, managed=True)
         identity_requests = []
         capture_mode.update(identity=managed, expected=managed, requests=identity_requests, ack=managed)
 
         def managed_action(expected_exit, action='pin-last', args=()):
-            result = subprocess.run([str(release / 'bin/vellumctl'), action, *args], env=env,
+            result = subprocess.run([str(release / 'bin/tuojianctl'), action, *args], env=env,
                                     capture_output=True, text=True, timeout=5)
             assert result.returncode == expected_exit, (result.returncode, result.stderr)
             assert not capture_errors, capture_errors
@@ -382,7 +382,7 @@ try:
         assert identity_requests[-1]['args'] == ['--no-copy'], 'explicit CLI --no-copy must remain intact'
         assert len(capture_requests) == 4, 'identity checks changed the portal dispatch count'
         print('managed identity integration passed: same-socket Ping/Action, mode/build/schema/missing identity refusals, mismatched acknowledgement, no fallback')
-        print('dispatch integration passed: portal -> real vellumctl -> private control socket; long toggle pair, busy region, pin, output flags, no GUI fallback')
+        print('dispatch integration passed: portal -> real tuojianctl -> private control socket; long toggle pair, busy region, pin, output flags, no GUI fallback')
     else:
         assert capture_requests == [], 'dry-run mode must never dispatch'
     print('portal integration passed: real Gio client, private bus, bind/actual keys, repeat guard, partial grant, reconnect, cancellation')

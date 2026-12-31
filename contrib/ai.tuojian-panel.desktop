@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Tuojian Workbench
+Name[zh_CN]=拓笺工作台
+GenericName=Screenshot Workbench
+Comment=Configure the model API used by tuojian's OCR and translation
+Comment[zh_CN]=截图、长图浏览、识别翻译与偏好设置
+Exec=@TUOJIAN_LAUNCHER@ panel
+TryExec=@TUOJIAN_LAUNCHER@
+Icon=ai.tuojian
+Terminal=false
+Categories=Settings;Utility;
+Keywords=tuojian;OCR;Translate;API;设置;翻译;识别;
+StartupNotify=false
+# Compatibility entry; the main Tuojian launcher now opens the same workbench.
+NoDisplay=true

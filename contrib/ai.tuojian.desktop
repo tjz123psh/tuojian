@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Tuojian
+Name[zh_CN]=拓笺
+GenericName=Screenshot Tool
+Comment=Capture, annotate, OCR, translate, and create long screenshots
+Comment[zh_CN]=截图、标注、OCR、翻译与长截图
+Exec=@TUOJIAN_LAUNCHER@ panel
+TryExec=@TUOJIAN_LAUNCHER@
+Icon=ai.tuojian
+Terminal=false
+Categories=Graphics;
+Keywords=Screenshot;Capture;OCR;Translate;Longshot;截图;长截图;
+StartupNotify=false
+X-GNOME-UsesNotifications=true

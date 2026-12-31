@@ -1,18 +1,18 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/vellum-cli",
-  "crates/vellum-core",
-  "crates/vellum-ipc",
-  "crates/vellum-stitch",
-  "crates/vellum-text",
-  "crates/vellum-tray",
-  "crates/vellum-ui",
-  "crates/vellum-gpui",
+  "crates/tuojian-cli",
+  "crates/tuojian-core",
+  "crates/tuojian-ipc",
+  "crates/tuojian-stitch",
+  "crates/tuojian-text",
+  "crates/tuojian-tray",
+  "crates/tuojian-ui",
+  "crates/tuojian-gpui",
 ]
 
 [workspace.package]
-# Fresh version line: vellum is a rewrite, not a continuation of the Python
+# Fresh version line: tuojian is a rewrite, not a continuation of the Python
 # release series.
 version = "0.4.0"
 edition = "2024"
@@ -39,18 +39,18 @@ ureq = { version = "=3.3.0", features = ["json"] }
 # Temporary files for private recovery and portal tests.
 tempfile = "=3.27.0"
 
-# Minimal GLib/GTK binding kept for `vellum-ui` (`shortcuts-service` uses
+# Minimal GLib/GTK binding kept for `tuojian-ui` (`shortcuts-service` uses
 # `gtk4::gio` / `gtk4::glib` without creating GTK windows).
 gtk4 = { version = "=0.11.4", features = ["v4_12"] }
 glib = "=0.22.8"
 
-# GPUI frontend (Phase 1+ local migration alongside vellum-ui).
+# GPUI frontend (Phase 1+ local migration alongside tuojian-ui).
 gpui-kit = "=1.2.0"
 
-vellum-core = { path = "crates/vellum-core" }
-vellum-ipc = { path = "crates/vellum-ipc" }
-vellum-stitch = { path = "crates/vellum-stitch" }
-vellum-text = { path = "crates/vellum-text" }
+tuojian-core = { path = "crates/tuojian-core" }
+tuojian-ipc = { path = "crates/tuojian-ipc" }
+tuojian-stitch = { path = "crates/tuojian-stitch" }
+tuojian-text = { path = "crates/tuojian-text" }
 
 [profile.release]
 # Startup latency is a hard requirement (ARCHITECTURE.md §6): one codegen unit
@@ -62,7 +62,7 @@ panic = "abort"
 strip = "symbols"
 
 [profile.gpui-dev]
-# Fast local iteration profile for vellum-gpui (thin LTO instead of fat LTO).
+# Fast local iteration profile for tuojian-gpui (thin LTO instead of fat LTO).
 inherits = "release"
 lto = "thin"
 codegen-units = 16

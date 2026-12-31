@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shortcut preference and upgrade regressions; private bus/config, no desktop.
 
-Uses an existing vellum-ui binary, never builds or installs anything. The new
+Uses an existing tuojian-ui binary, never builds or installs anything. The new
 release is a sentinel that execs an isolated copy of that binary: this tests the
 handoff mechanism, not compatibility of two real release builds.
 """
@@ -19,31 +19,31 @@ from xml.sax.saxutils import escape
 
 from gi.repository import Gio, GLib
 
-APP = 'ai.vellum.Shortcuts'
-PATH = '/ai/vellum/Shortcuts'
+APP = 'ai.tuojian.Shortcuts'
+PATH = '/ai/tuojian/Shortcuts'
 DBUS = 'org.freedesktop.DBus'
 
 
 class Fixture:
     def __init__(self, binary):
-        self.scratch = tempfile.TemporaryDirectory(prefix='vellum-shortcuts-lifecycle-')
+        self.scratch = tempfile.TemporaryDirectory(prefix='tuojian-shortcuts-lifecycle-')
         self.root = Path(self.scratch.name)
         self.children = []
         self.activated_pid = None
-        for directory in ['bin', 'home', 'config/vellum', 'state', 'data', 'runtime', 'services']:
+        for directory in ['bin', 'home', 'config/tuojian', 'state', 'data', 'runtime', 'services']:
             (self.root / directory).mkdir(parents=True, exist_ok=True)
         (self.root / 'runtime').chmod(0o700)
-        self.binary = self.root / 'bin/vellum-ui'
+        self.binary = self.root / 'bin/tuojian-ui'
         shutil.copy2(binary, self.binary)
         self.env = {
             'HOME': str(self.root / 'home'), 'XDG_CONFIG_HOME': str(self.root / 'config'),
             'XDG_STATE_HOME': str(self.root / 'state'), 'XDG_DATA_HOME': str(self.root / 'data'),
             'XDG_RUNTIME_DIR': str(self.root / 'runtime'), 'PATH': str(self.root / 'bin'),
-            'VELLUM_RUNTIME_DIR': str(self.root / 'runtime'),
-            'VELLUM_SHORTCUTS_TEST': '0', 'LANG': 'C.UTF-8',
+            'TUOJIAN_RUNTIME_DIR': str(self.root / 'runtime'),
+            'TUOJIAN_SHORTCUTS_TEST': '0', 'LANG': 'C.UTF-8',
         }
-        self.preference = self.root / 'config/vellum/shortcuts.json'
-        self.autostart = self.root / 'config/vellum/autostart.json'
+        self.preference = self.root / 'config/tuojian/shortcuts.json'
+        self.autostart = self.root / 'config/tuojian/autostart.json'
         self.marker = self.root / 'handoff.jsonl'
         config = self.root / 'bus.conf'
         config.write_text('''<busconfig><type>session</type>
@@ -104,27 +104,27 @@ class Fixture:
         self.release = self.install / 'releases' / build['build_id']
         (self.release / 'bin').mkdir(parents=True)
         (self.release / 'generated').mkdir()
-        self.old = self.release / 'bin/vellum-ui'
+        self.old = self.release / 'bin/tuojian-ui'
         shutil.copy2(self.binary, self.old)
         (self.release / 'manifest.json').write_text(json.dumps({
-            'format': 'vellum-release-v1', 'release_id': build['build_id'],
+            'format': 'tuojian-release-v1', 'release_id': build['build_id'],
             'version': build['version'], 'build': build, 'files': []}))
         (self.release / 'installed.json').write_text(json.dumps({
-            'format': 'vellum-installed-v1', 'build_id': build['build_id'],
+            'format': 'tuojian-installed-v1', 'build_id': build['build_id'],
             'release_id': build['build_id'], 'generated': []}))
         (self.install / 'state.json').write_text(json.dumps({
-            'format': 'vellum-release-state-v1', 'paths': {
+            'format': 'tuojian-release-state-v1', 'paths': {
                 'root': str(self.install), 'config_dir': str(self.root / 'config')}}))
         self.preference.write_text(json.dumps({'enabled': enabled}))
         self.autostart.write_text(json.dumps({'enabled': startup}))
         self.next = self.install / 'releases/synthetic-next'
         (self.next / 'bin').mkdir(parents=True)
-        target = self.next / 'bin/vellum-ui'
+        target = self.next / 'bin/tuojian-ui'
         target.write_text('#!' + sys.executable + '\n' + '''import json, os, sys
 from gi.repository import Gio, GLib
 connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 owned = connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
-    'org.freedesktop.DBus', 'NameHasOwner', GLib.Variant('(s)', ('ai.vellum.Shortcuts',)),
+    'org.freedesktop.DBus', 'NameHasOwner', GLib.Variant('(s)', ('ai.tuojian.Shortcuts',)),
     None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()[0]
 with open({marker!r}, 'a') as marker:
     marker.write(json.dumps({{'args': sys.argv[1:], 'prior_owner': owned}}) + '\\n')
@@ -234,7 +234,7 @@ def handoff_live(f):
 def handoff_dbus(f):
     f.managed()
     f.switch(f.next)
-    (f.root / 'services/ai.vellum.Shortcuts.service').write_text(
+    (f.root / 'services/ai.tuojian.Shortcuts.service').write_text(
         '[D-BUS Service]\nName=' + APP + '\nExec=' + str(f.old) + ' shortcuts-service\n')
     try:
         f.call('StartServiceByName', GLib.Variant('(su)', (APP, 0)))
@@ -259,14 +259,14 @@ def no_handoff(f, *, enabled=True, startup=True, live=False, broken=None):
         child = f.start(f.old)
         f.wait(lambda: bool(f.status()), 'old service did not start')
     if broken == 'missing-target':
-        (f.next / 'bin/vellum-ui').unlink()
+        (f.next / 'bin/tuojian-ui').unlink()
     if broken == 'escaping-target':
         f.next = f.root / 'outside-install'
         (f.next / 'bin').mkdir(parents=True)
-        shutil.copy2(f.binary, f.next / 'bin/vellum-ui')
+        shutil.copy2(f.binary, f.next / 'bin/tuojian-ui')
     f.switch(f.next)
     if broken == 'loop':
-        f.env['VELLUM_SHORTCUTS_HANDOFF'] = '1'
+        f.env['TUOJIAN_SHORTCUTS_HANDOFF'] = '1'
     if not live:
         child = f.start(f.old)
     try:
@@ -284,7 +284,7 @@ def no_handoff(f, *, enabled=True, startup=True, live=False, broken=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('binary', nargs='?', default='target/release/vellum-ui')
+    parser.add_argument('binary', nargs='?', default='target/release/tuojian-ui')
     parser.add_argument('--case', choices=['all', 'disable', 'handoff-startup', 'handoff-live', 'handoff-dbus', 'boundaries'], default='all')
     options = parser.parse_args()
     binary = Path(options.binary).resolve(strict=True)

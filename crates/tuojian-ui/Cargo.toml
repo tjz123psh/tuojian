@@ -1,0 +1,24 @@
+[package]
+name = "tuojian-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "XDG GlobalShortcuts portal service and private image recovery host for tuojian"
+
+# Retained as a lightweight companion binary for `shortcuts-service`,
+# `shortcuts-control`, and `recover-*`. All interactive capture/editor UI has
+# moved to `tuojian-gpui`.
+[[bin]]
+name = "tuojian-ui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+glib.workspace = true
+gtk4.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tuojian-core.workspace = true

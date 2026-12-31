@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/vellum-install-query.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tuojian-install-query.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/home"
 
@@ -14,7 +14,7 @@ exit 42
 PACMAN
 cat > "$TMP/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
-: > "${VELLUM_TEST_CARGO_MARKER:?}"
+: > "${TUOJIAN_TEST_CARGO_MARKER:?}"
 exit 99
 CARGO
 chmod 0755 "$TMP/bin/pacman" "$TMP/bin/cargo"
@@ -22,9 +22,9 @@ chmod 0755 "$TMP/bin/pacman" "$TMP/bin/cargo"
 set +e
 PATH="$TMP/bin:/usr/bin:/bin" \
 HOME="$TMP/home" \
-VELLUM_BIN_DIR="$TMP/home/.local/bin" \
-VELLUM_SKIP_SHORTCUTS=1 \
-VELLUM_TEST_CARGO_MARKER="$TMP/cargo-ran" \
+TUOJIAN_BIN_DIR="$TMP/home/.local/bin" \
+TUOJIAN_SKIP_SHORTCUTS=1 \
+TUOJIAN_TEST_CARGO_MARKER="$TMP/cargo-ran" \
     bash "$ROOT/install.sh" > "$TMP/stdout" 2> "$TMP/stderr"
 status=$?
 set -e
@@ -55,7 +55,7 @@ if [[ ${1:-} == "-T" ]]; then
     echo 'warning: ignored test warning' >&2
     exit 127
 fi
-printf '%s\n' "$@" > "${VELLUM_TEST_PACMAN_ARGS:?}"
+printf '%s\n' "$@" > "${TUOJIAN_TEST_PACMAN_ARGS:?}"
 exit 42
 PACMAN
 cat > "$WARNING_CASE/bin/sudo" <<'SUDO'
@@ -64,7 +64,7 @@ exec "$@"
 SUDO
 cat > "$WARNING_CASE/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
-: > "${VELLUM_TEST_CARGO_MARKER:?}"
+: > "${TUOJIAN_TEST_CARGO_MARKER:?}"
 exit 99
 CARGO
 chmod 0755 "$WARNING_CASE/bin/pacman" "$WARNING_CASE/bin/sudo" "$WARNING_CASE/bin/cargo"
@@ -72,10 +72,10 @@ chmod 0755 "$WARNING_CASE/bin/pacman" "$WARNING_CASE/bin/sudo" "$WARNING_CASE/bi
 set +e
 PATH="$WARNING_CASE/bin:/usr/bin:/bin" \
 HOME="$WARNING_CASE/home" \
-VELLUM_BIN_DIR="$WARNING_CASE/home/.local/bin" \
-VELLUM_SKIP_SHORTCUTS=1 \
-VELLUM_TEST_PACMAN_ARGS="$WARNING_CASE/pacman-args" \
-VELLUM_TEST_CARGO_MARKER="$WARNING_CASE/cargo-ran" \
+TUOJIAN_BIN_DIR="$WARNING_CASE/home/.local/bin" \
+TUOJIAN_SKIP_SHORTCUTS=1 \
+TUOJIAN_TEST_PACMAN_ARGS="$WARNING_CASE/pacman-args" \
+TUOJIAN_TEST_CARGO_MARKER="$WARNING_CASE/cargo-ran" \
     bash "$ROOT/install.sh" > "$WARNING_CASE/stdout" 2> "$WARNING_CASE/stderr"
 status=$?
 set -e

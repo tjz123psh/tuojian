@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tuojian Shortcuts
+Comment=Restore Tuojian global shortcuts after desktop login
+Exec=@TUOJIAN_LAUNCHER@ shortcuts autostart
+TryExec=@TUOJIAN_LAUNCHER@
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate synthetic difficult-text scenes and score vellum's local OCR.
+"""Generate synthetic difficult-text scenes and score tuojian's local OCR.
 
 No user screenshots are read. Fixtures are deterministic and live in a temporary
 folder unless --output-dir is supplied explicitly.
@@ -27,8 +27,8 @@ except ImportError as error:  # pragma: no cover - environment preflight
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROBE = ROOT / "target/release/examples/ocr_probe"
-TRUTH = "Vellum OCR 2026\n暗淡彩色文字识别"
-BANNER_TRUTH = "Vellum OCR 暗淡文字 2026"
+TRUTH = "Tuojian OCR 2026\n暗淡彩色文字识别"
+BANNER_TRUTH = "Tuojian OCR 暗淡文字 2026"
 FONT_CANDIDATES = (
     Path("/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf"),
     Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
@@ -70,7 +70,7 @@ def draw_two_lines(
     draw = ImageDraw.Draw(image)
     first_color, second_color = colors if isinstance(colors[0], tuple) else (colors, colors)
     x, y = origin
-    draw.text((x, y), "Vellum OCR 2026", font=font(font_path, sizes[0]), fill=first_color)
+    draw.text((x, y), "Tuojian OCR 2026", font=font(font_path, sizes[0]), fill=first_color)
     draw.text((x, y + 58), "暗淡彩色文字识别", font=font(font_path, sizes[1]), fill=second_color)
 
 
@@ -144,7 +144,7 @@ def faded_gradient_light(path: Path, font_path: Path) -> None:
     image = horizontal_gradient(760, 190, 72, 183).convert("RGBA")
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    draw.text((42, 38), "Vellum OCR 2026", font=font(font_path, 38), fill=(225, 228, 232, 92))
+    draw.text((42, 38), "Tuojian OCR 2026", font=font(font_path, 38), fill=(225, 228, 232, 92))
     draw.text((42, 96), "暗淡彩色文字识别", font=font(font_path, 36), fill=(225, 228, 232, 92))
     Image.alpha_composite(image, overlay).convert("RGB").save(path)
 
@@ -237,7 +237,7 @@ def build_probe() -> Path:
             "--locked",
             "--release",
             "-p",
-            "vellum-text",
+            "tuojian-text",
             "--example",
             "ocr_probe",
         ],
@@ -282,7 +282,7 @@ def run() -> int:
             output_dir = args.output_dir.resolve()
             output_dir.mkdir(parents=True, exist_ok=True)
         else:
-            temporary = tempfile.TemporaryDirectory(prefix="vellum-ocr-regression-")
+            temporary = tempfile.TemporaryDirectory(prefix="tuojian-ocr-regression-")
             output_dir = Path(temporary.name)
 
         results: list[Result] = []

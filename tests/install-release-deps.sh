@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# The published installer must install the programs vellum shells out to
+# The published installer must install the programs tuojian shells out to
 # (OCR, clipboard, notifications, wlroots capture), not just the linked GTK
 # libraries. This drives install-release.sh against a local bundle, a minimal
 # PATH and a fake package manager: no network, no root, no real packages.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/vellum-release-deps.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tuojian-release-deps.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/sys" "$TMP/home" "$TMP/pack/vellum-0.0.0-test/bin" "$TMP/dist/latest/download"
+mkdir -p "$TMP/bin" "$TMP/sys" "$TMP/home" "$TMP/pack/tuojian-0.0.0-test/bin" "$TMP/dist/latest/download"
 
 # The installer is driven with a PATH that holds only the utilities it needs,
 # so a real tesseract or grim on the build machine cannot mask a test case.
@@ -19,26 +19,26 @@ done
 
 # Real ELF binaries: the installer resolves ldd output, and a script would
 # abort the run before the package logic is reached.
-for program in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
-    cp /usr/bin/true "$TMP/pack/vellum-0.0.0-test/bin/$program"
-    chmod 0755 "$TMP/pack/vellum-0.0.0-test/bin/$program"
+for program in tuojian tuojianctl tuojian-ui tuojian-tray tuojian-gpui; do
+    cp /usr/bin/true "$TMP/pack/tuojian-0.0.0-test/bin/$program"
+    chmod 0755 "$TMP/pack/tuojian-0.0.0-test/bin/$program"
 done
-printf '{}\n' > "$TMP/pack/vellum-0.0.0-test/manifest.json"
-cat > "$TMP/pack/vellum-0.0.0-test/install.sh" <<'BUNDLE'
+printf '{}\n' > "$TMP/pack/tuojian-0.0.0-test/manifest.json"
+cat > "$TMP/pack/tuojian-0.0.0-test/install.sh" <<'BUNDLE'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'installed' > "${VELLUM_TEST_INSTALL_MARKER:?}"
+printf 'installed' > "${TUOJIAN_TEST_INSTALL_MARKER:?}"
 BUNDLE
 
-ASSET=vellum-linux-x86_64.tar.gz
-tar -czf "$TMP/dist/latest/download/$ASSET" -C "$TMP/pack" vellum-0.0.0-test
+ASSET=tuojian-linux-x86_64.tar.gz
+tar -czf "$TMP/dist/latest/download/$ASSET" -C "$TMP/pack" tuojian-0.0.0-test
 ( cd "$TMP/dist/latest/download" && sha256sum "$ASSET" > "$ASSET.sha256" )
 
 cat > "$TMP/bin/pacman" <<'PACMAN'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >> "${VELLUM_TEST_PACMAN_LOG:?}"
-if [[ -n "${VELLUM_TEST_INSTALL_FAIL:-}" ]]; then
+printf '%s\n' "$*" >> "${TUOJIAN_TEST_PACMAN_LOG:?}"
+if [[ -n "${TUOJIAN_TEST_INSTALL_FAIL:-}" ]]; then
     echo 'install cancelled by user' >&2
     exit 1
 fi
@@ -62,13 +62,13 @@ chmod 0755 "$TMP/bin/pacman" "$TMP/bin/sudo" "$TMP/bin/id"
 
 run_installer() {
     # Never let the host KDE/wlroots session choose this test's baseline.
-    XDG_CURRENT_DESKTOP="${VELLUM_TEST_DESKTOP:-}" XDG_SESSION_DESKTOP= DESKTOP_SESSION= \
-    NIRI_SOCKET="${VELLUM_TEST_NIRI_SOCKET:-}" SWAYSOCK="${VELLUM_TEST_SWAYSOCK:-}" \
-    HYPRLAND_INSTANCE_SIGNATURE="${VELLUM_TEST_HYPRLAND:-}" \
+    XDG_CURRENT_DESKTOP="${TUOJIAN_TEST_DESKTOP:-}" XDG_SESSION_DESKTOP= DESKTOP_SESSION= \
+    NIRI_SOCKET="${TUOJIAN_TEST_NIRI_SOCKET:-}" SWAYSOCK="${TUOJIAN_TEST_SWAYSOCK:-}" \
+    HYPRLAND_INSTANCE_SIGNATURE="${TUOJIAN_TEST_HYPRLAND:-}" \
     PATH="$TMP/bin:$TMP/sys" HOME="$TMP/home" TMPDIR="$TMP" \
-    VELLUM_RELEASE_BASE="file://$TMP/dist" \
-    VELLUM_TEST_INSTALL_MARKER="$TMP/installed" \
-    VELLUM_TEST_PACMAN_LOG="$TMP/pacman.log" \
+    TUOJIAN_RELEASE_BASE="file://$TMP/dist" \
+    TUOJIAN_TEST_INSTALL_MARKER="$TMP/installed" \
+    TUOJIAN_TEST_PACMAN_LOG="$TMP/pacman.log" \
         "$TMP/sys/bash" "$ROOT/install-release.sh" "$@"
 }
 
@@ -87,12 +87,12 @@ done
 
 # 1b. The compositor decides whether grim is part of the install.
 rm -f "$TMP/installed" "$TMP/pacman.log"
-VELLUM_TEST_DESKTOP=niri run_installer > "$TMP/out" 2> "$TMP/err"
+TUOJIAN_TEST_DESKTOP=niri run_installer > "$TMP/out" 2> "$TMP/err"
 grep -q 'niri' "$TMP/out" || { echo 'niri session was not recognised' >&2; exit 1; }
 grep -q 'grim' "$TMP/pacman.log" || { echo 'niri install omitted grim' >&2; exit 1; }
 
 rm -f "$TMP/installed" "$TMP/pacman.log"
-VELLUM_TEST_DESKTOP=KDE run_installer > "$TMP/out" 2> "$TMP/err"
+TUOJIAN_TEST_DESKTOP=KDE run_installer > "$TMP/out" 2> "$TMP/err"
 grep -q 'KDE' "$TMP/out" || { echo 'KDE session was not recognised' >&2; exit 1; }
 if grep -q 'grim' "$TMP/pacman.log"; then
     echo 'KDE install asked for grim, which KWin never uses' >&2; exit 1
@@ -102,8 +102,8 @@ fi
 # win over stale compositor socket variables, including colon-separated names.
 for desktop in '' unknown GNOME gNoMe KDE Plasma:KDE niri:KDE; do
     rm -f "$TMP/installed" "$TMP/pacman.log"
-    VELLUM_TEST_DESKTOP="$desktop" VELLUM_TEST_NIRI_SOCKET=/synthetic/niri \
-    VELLUM_TEST_SWAYSOCK=/synthetic/sway VELLUM_TEST_HYPRLAND=synthetic \
+    TUOJIAN_TEST_DESKTOP="$desktop" TUOJIAN_TEST_NIRI_SOCKET=/synthetic/niri \
+    TUOJIAN_TEST_SWAYSOCK=/synthetic/sway TUOJIAN_TEST_HYPRLAND=synthetic \
         run_installer > "$TMP/out" 2> "$TMP/err"
     case "$desktop" in
         ''|unknown)
@@ -118,15 +118,15 @@ for desktop in '' unknown GNOME gNoMe KDE Plasma:KDE niri:KDE; do
 done
 for desktop in '' unknown sway Hyprland; do
     rm -f "$TMP/installed" "$TMP/pacman.log"
-    VELLUM_TEST_DESKTOP="$desktop" run_installer > "$TMP/out" 2> "$TMP/err"
+    TUOJIAN_TEST_DESKTOP="$desktop" run_installer > "$TMP/out" 2> "$TMP/err"
     grep -q 'grim' "$TMP/pacman.log" || { echo "desktop $desktop omitted grim" >&2; exit 1; }
 done
 for compositor in sway hyprland; do
     rm -f "$TMP/installed" "$TMP/pacman.log"
     if [[ "$compositor" == sway ]]; then
-        VELLUM_TEST_SWAYSOCK=/synthetic/sway run_installer > "$TMP/out" 2> "$TMP/err"
+        TUOJIAN_TEST_SWAYSOCK=/synthetic/sway run_installer > "$TMP/out" 2> "$TMP/err"
     else
-        VELLUM_TEST_HYPRLAND=synthetic run_installer > "$TMP/out" 2> "$TMP/err"
+        TUOJIAN_TEST_HYPRLAND=synthetic run_installer > "$TMP/out" 2> "$TMP/err"
     fi
     grep -qi "$compositor" "$TMP/out" || { echo "$compositor socket was not recognised" >&2; exit 1; }
     grep -q 'grim' "$TMP/pacman.log" || { echo "$compositor socket omitted grim" >&2; exit 1; }
@@ -140,7 +140,7 @@ run_installer --no-deps > "$TMP/out" 2> "$TMP/err"
 
 # 3. A refused install stops before the bundle is deployed.
 rm -f "$TMP/installed" "$TMP/pacman.log"
-if VELLUM_TEST_INSTALL_FAIL=1 run_installer > "$TMP/out" 2> "$TMP/err"; then
+if TUOJIAN_TEST_INSTALL_FAIL=1 run_installer > "$TMP/out" 2> "$TMP/err"; then
     echo 'installer ignored a failed dependency install' >&2; exit 1
 fi
 [[ ! -e "$TMP/installed" ]] || { echo 'installer deployed the bundle after a failed dependency install' >&2; exit 1; }
@@ -162,13 +162,13 @@ run_installer > "$TMP/out" 2> "$TMP/err"
 
 # 5. The session decides which shortcut advice is printed, never a guessed one.
 rm -f "$TMP/installed" "$TMP/pacman.log"
-VELLUM_TEST_DESKTOP=niri run_installer > "$TMP/out" 2> "$TMP/err"
+TUOJIAN_TEST_DESKTOP=niri run_installer > "$TMP/out" 2> "$TMP/err"
 grep -q 'wlroots 会话' "$TMP/out" \
     || { echo 'niri session did not get the compositor-binding advice' >&2; exit 1; }
 if grep -q 'xdg-desktop-portal-kde' "$TMP/out"; then
     echo 'niri session was told to install a KDE package' >&2; exit 1
 fi
-VELLUM_TEST_DESKTOP=KDE run_installer > "$TMP/out" 2> "$TMP/err"
+TUOJIAN_TEST_DESKTOP=KDE run_installer > "$TMP/out" 2> "$TMP/err"
 if grep -q 'wlroots 会话' "$TMP/out"; then
     echo 'KDE session was told it is a wlroots session' >&2; exit 1
 fi

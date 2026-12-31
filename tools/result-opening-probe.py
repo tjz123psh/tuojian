@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 
-FIXTURE = "ai.vellum.opening-fixture"
+FIXTURE = "ai.tuojian.opening-fixture"
 
 
 def niri(request):
@@ -116,12 +116,12 @@ def fixture():
     from gi.repository import Gtk, Gdk, GLib
     app = Gtk.Application(application_id=FIXTURE)
     def activate(app):
-        win = Gtk.ApplicationWindow(application=app, title="Vellum synthetic opening fixture")
+        win = Gtk.ApplicationWindow(application=app, title="Tuojian synthetic opening fixture")
         win.set_decorated(False)
         css = Gtk.CssProvider()
         css.load_from_string("window {background:#e8e7e4;} label {color:#202020;font:20px monospace;}")
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 600)
-        label = Gtk.Label(label="\n".join(f"{i:02d}  Vellum opening latency fixture  ABCDEFG  123456789" for i in range(34)))
+        label = Gtk.Label(label="\n".join(f"{i:02d}  Tuojian opening latency fixture  ABCDEFG  123456789" for i in range(34)))
         label.set_xalign(0)
         label.set_margin_start(120)
         win.set_child(label)
@@ -202,23 +202,23 @@ def main(args):
     outputs = niri("Outputs")["Outputs"]
     logical = [value.get("logical") for value in outputs.values() if value.get("logical")]
     assert len(logical) == 1 and logical[0]["width"] == 1920 and logical[0]["height"] == 1080 and logical[0]["scale"] == 1, "probe requires one 1920x1080 scale-1 output"
-    assert not any((w.get("app_id") or "").startswith("ai.vellum.") for w in windows()), "close existing Vellum windows first"
+    assert not any((w.get("app_id") or "").startswith("ai.tuojian.") for w in windows()), "close existing Tuojian windows first"
     report = {"binary": str(binary), "endpoint": "sampled compositor frame: overlay gone and result body visible; upper bound, not presentation feedback", "samples": []}
     pointer = Pointer()
     owned = set()
     children = []
-    with tempfile.TemporaryDirectory(prefix="vellum-opening-probe-") as directory:
+    with tempfile.TemporaryDirectory(prefix="tuojian-opening-probe-") as directory:
         root = Path(directory)
         env = dict(os.environ)
         for key in list(env):
-            if key.startswith("VELLUM_") or key.endswith("API_KEY"):
+            if key.startswith("TUOJIAN_") or key.endswith("API_KEY"):
                 env.pop(key)
         for key, suffix in [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")]:
             env[key] = str(root / suffix)
-        config = root / "config/vellum"
+        config = root / "config/tuojian"
         config.mkdir(parents=True)
         (config / "config.toml").write_text('[api]\nbase_url="http://127.0.0.1:9/v1"\napi_key=""\napi_key_env=""\nproxy=""\ntimeout_s=1\n[ocr]\nlangs="eng"\npreprocess=false\nupscale=1.0\n')
-        env["VELLUM_TRACE"] = "1"
+        env["TUOJIAN_TRACE"] = "1"
         log = (root / "fixture.log").open("wb")
         backdrop = subprocess.Popen([sys.executable, __file__, "--fixture"], env=env, stdout=subprocess.PIPE, stderr=log)
         children.append(backdrop)
@@ -237,7 +237,7 @@ def main(args):
                     marks = {}
                     def read_trace(proc=proc, ready=ready, marks=marks):
                         for line in proc.stderr:
-                            match = re.search(r"\[vellum-trace\] ([a-z-]+) \+([0-9.]+)ms", line)
+                            match = re.search(r"\[tuojian-trace\] ([a-z-]+) \+([0-9.]+)ms", line)
                             if match:
                                 marks[match[1]] = float(match[2])
                                 if match[1] == "overlay-first-draw":
@@ -259,7 +259,7 @@ def main(args):
                     previous = start
                     deadline = start + 5
                     while time.monotonic() < deadline:
-                        current = [w for w in windows() if w["id"] not in before and (w.get("app_id") or "").startswith("ai.vellum.") and w.get("app_id") != FIXTURE]
+                        current = [w for w in windows() if w["id"] not in before and (w.get("app_id") or "").startswith("ai.tuojian.") and w.get("app_id") != FIXTURE]
                         if current:
                             owned.update(w["id"] for w in current)
                             if mapped is None:
@@ -323,7 +323,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--binary", help="installed vellum-ui, never a local build")
+    parser.add_argument("--binary", help="installed tuojian-ui, never a local build")
     parser.add_argument("--output", help="new private JSON result path")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--debug-frame", action="store_true", help="save one synthetic failure frame beside the result")

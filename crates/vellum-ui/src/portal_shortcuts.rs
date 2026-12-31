@@ -1,6 +1,7 @@
 //! App-owned global shortcuts via the standard XDG portal. This mode uses Gio
 //! without initializing GTK. Settings inspect legacy bindings read-only; no config writes.
 use glib::variant::ToVariant;
+use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};

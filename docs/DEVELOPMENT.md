@@ -12,7 +12,7 @@
 4. 用户通过发布的一键脚本安装；仅修改文档和测试维护代码时，不必重新安装程序。
 
 ```sh
-curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/tjz123psh/tuojian/releases/latest/download/install.sh | bash
 ```
 
 ## 本地轻量检查
@@ -31,7 +31,7 @@ git diff --check
 
 Rust 工具链未安装时，不必为了本地格式检查安装它，交给 CI 即可。完整历史基准见 [性能记录](../PERFORMANCE.md)。
 
-`vellum-ui` 自 `0.4.0` 起已精简为仅承载 `shortcuts-service`、`shortcuts-control` 与 `recover-*` 的伴生进程（旧 GTK4 界面已移除，所有交互窗口由 `vellum-gpui` 提供）。CI/release 仍以本次构建的 5 个二进制在私有 D-Bus 上执行 `portal-shortcuts.py` v1/v2 与 `portal-shortcuts-lifecycle.py`。
+`tuojian-ui` 自 `0.4.0` 起已精简为仅承载 `shortcuts-service`、`shortcuts-control` 与 `recover-*` 的伴生进程（旧 GTK4 界面已移除，所有交互窗口由 `tuojian-gpui` 提供）。CI/release 仍以本次构建的 5 个二进制在私有 D-Bus 上执行 `portal-shortcuts.py` v1/v2 与 `portal-shortcuts-lifecycle.py`。
 
 ## 脚本与目录职责
 
@@ -73,10 +73,10 @@ Rust 工具链未安装时，不必为了本地格式检查安装它，交给 CI
 
 ```sh
 ./install.sh
-# 仅当确需迁移已确认属于Vellum的旧式安装：
-VELLUM_ADOPT_LEGACY=1 ./install.sh
+# 仅当确需迁移已确认属于Tuojian的旧式安装：
+TUOJIAN_ADOPT_LEGACY=1 ./install.sh
 # 依赖已核对齐全时可跳过系统装包：
-VELLUM_SKIP_PACKAGES=1 VELLUM_SKIP_CLEANUP=1 ./install.sh
+TUOJIAN_SKIP_PACKAGES=1 TUOJIAN_SKIP_CLEANUP=1 ./install.sh
 ```
 
 源码入口保留构建缓存，先校验全部五个程序构建身份，再委托同一版本管理器。依赖检查失败会在构建和安装前停止；提权取消不重试。安装器不再写入任何合成器快捷键，传统绑定必须另行明确操作。
@@ -84,7 +84,7 @@ VELLUM_SKIP_PACKAGES=1 VELLUM_SKIP_CLEANUP=1 ./install.sh
 远程源码通道现在要求完整固定提交，不再默认下载移动的main分支：
 
 ```sh
-VELLUM_SOURCE_REF=<40位提交SHA> bash install-remote.sh
+TUOJIAN_SOURCE_REF=<40位提交SHA> bash install-remote.sh
 ```
 
 只有包含版本化安装器的提交才会运行；临时源码会清理，安装版本保存在用户级版本根。该开发通道不代替正式二进制发行包。
