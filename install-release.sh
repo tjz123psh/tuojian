@@ -42,8 +42,7 @@ fetch() {
 # guessing a package.
 package_for_library() {
     case "$1" in
-        libgtk4-layer-shell.so*) printf 'gtk4-layer-shell' ;;
-        libgtk-4.so*|libgdk-4.so*|libgdk_pixbuf-2.0.so*) printf 'gtk4' ;;
+        libgio-2.0.so*|libglib-2.0.so*|libgobject-2.0.so*) printf 'glib2' ;;
         libnotify.so*) printf 'libnotify' ;;
         libxkbcommon-x11.so*) printf 'libxkbcommon-x11' ;;
         libxkbcommon.so*) printf 'libxkbcommon' ;;

@@ -2,8 +2,8 @@
 //!
 //! The list is a direct successor of the Python `diagnostics.py`, with the
 //! interpreter-specific probes (python-gi, PIL, numpy, cv2) replaced by the
-//! runtime libraries this build actually loads: GTK 4 and the layer-shell
-//! helper for the overlay, leptonica/tesseract for local OCR.
+//! runtime libraries this build actually loads: GLib/GIO for the portal
+//! companion, Vulkan for the GPUI frontend, and leptonica/tesseract for local OCR.
 //!
 //! Ordering matters for readability: session facts first, then executables,
 //! then libraries, then optional integrations.
@@ -330,8 +330,8 @@ const SUPPORT_CHECK_IDS: &[&str] = &[
     "wl-copy",
     "notify-send",
     "tesseract",
-    "gtk4",
-    "layer-shell",
+    "glib2",
+    "vulkan",
     "leptonica",
     "ocr-langs",
     "llm-api",
@@ -435,20 +435,20 @@ fn run_with(mut inspect: impl FnMut(&'static str, fn() -> Check) -> Check) -> Re
         ("tesseract", || {
             required_binary("tesseract", "本地 OCR", "tesseract")
         }),
-        ("gtk4", || {
+        ("glib2", || {
             library_check(
-                "gtk4",
-                "GTK 4 运行库",
-                &["libgtk-4.so.1", "libgtk-4.so"],
-                "未找到 libgtk-4",
+                "glib2",
+                "GLib / GIO 运行库",
+                &["libgio-2.0.so.0", "libgio-2.0.so"],
+                "未找到 libgio-2.0",
             )
         }),
-        ("layer-shell", || {
+        ("vulkan", || {
             library_check(
-                "layer-shell",
-                "截图覆盖层",
-                &["libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so"],
-                "未找到 gtk4-layer-shell",
+                "vulkan",
+                "Vulkan 加载器",
+                &["libvulkan.so.1", "libvulkan.so"],
+                "未找到 libvulkan",
             )
         }),
         ("leptonica", || {
@@ -601,8 +601,8 @@ mod tests {
             "wl-copy",
             "notify-send",
             "tesseract",
-            "gtk4",
-            "layer-shell",
+            "glib2",
+            "vulkan",
             "leptonica",
             "ocr-langs",
             "llm-api",

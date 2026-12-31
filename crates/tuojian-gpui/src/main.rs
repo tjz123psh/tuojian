@@ -9,6 +9,7 @@ mod recording_capsule;
 mod region;
 mod result;
 mod runtime;
+mod screencopy;
 mod theme;
 mod widgets;
 mod window_chrome;

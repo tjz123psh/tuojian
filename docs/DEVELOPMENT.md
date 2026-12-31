@@ -31,7 +31,7 @@ git diff --check
 
 Rust 工具链未安装时，不必为了本地格式检查安装它，交给 CI 即可。完整历史基准见 [性能记录](../PERFORMANCE.md)。
 
-`tuojian-ui` 自 `0.4.0` 起已精简为仅承载 `shortcuts-service`、`shortcuts-control` 与 `recover-*` 的伴生进程（旧 GTK4 界面已移除，所有交互窗口由 `tuojian-gpui` 提供）。CI/release 仍以本次构建的 5 个二进制在私有 D-Bus 上执行 `portal-shortcuts.py` v1/v2 与 `portal-shortcuts-lifecycle.py`。
+`tuojian-ui` 自 `0.4.0` 起已精简为仅依赖 `gio`/`glib`（无 `gtk4` 依赖）的伴生进程，承载 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（旧 GTK4 界面已移除，所有交互窗口由 `tuojian-gpui` 提供）。CI/release 仍以本次构建的 5 个二进制在私有 D-Bus 上执行 `portal-shortcuts.py` v1/v2 与 `portal-shortcuts-lifecycle.py`。
 
 ## 脚本与目录职责
 

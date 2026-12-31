@@ -16,9 +16,14 @@ cosmic-text = "=0.19.0"
 gpui-kit.workspace = true
 image.workspace = true
 libc.workspace = true
+memmap2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tiny-skia = "=0.12.0"
 tuojian-core.workspace = true
 tuojian-stitch.workspace = true
 tuojian-text.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true

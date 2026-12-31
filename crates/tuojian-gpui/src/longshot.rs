@@ -27,11 +27,12 @@ use tuojian_core::capture::{self, CaptureError, DEFAULT_GRIM_TIMEOUT};
 use tuojian_core::{Config, Rect, Rgb8, io, platform, prefs};
 use tuojian_stitch::{StitchDecision, StitchResult, Stitcher};
 
-const MAX_QUEUED_FRAMES: usize = 8;
+const MAX_QUEUED_FRAMES: usize = 12;
 const FINAL_GRAB_GRACE: Duration = Duration::from_millis(380);
 const HANDOFF_START_DELAY: Duration = Duration::from_millis(240);
 const PREVIEW_MAX_W: usize = 352;
 const PREVIEW_MAX_H: usize = 168;
+const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(80);
 
 /// 录制边框厚度（严格置于选区外侧，绝不进入采集区域）。
 const HIGHLIGHT_W: i32 = 4;
@@ -304,12 +305,15 @@ struct LiveStats {
     frames_grabbed: u64,
     frames_used: usize,
     current_height: usize,
+    anchor_pos: i64,
+    view_height: usize,
     last_added: usize,
     last_decision: Option<StitchDecision>,
     last_recovered: bool,
     rejected_streak: u32,
     retrying: Option<(u32, bool)>,
     resource_limited: bool,
+    preview_seq: u64,
     preview_thumb: Option<Arc<RenderImage>>,
     preview_dims: Option<(usize, usize)>,
     finalizing: bool,
@@ -327,6 +331,7 @@ struct SharedSession {
     user_cancelled: AtomicBool,
     queue: Mutex<VecDeque<Rgb8>>,
     cond: Condvar,
+    cond_space: Condvar,
     stats: Mutex<LiveStats>,
     finished: Mutex<Option<Result<FinishedOutput, String>>>,
 }
@@ -340,16 +345,25 @@ impl SharedSession {
             user_cancelled: AtomicBool::new(false),
             queue: Mutex::new(VecDeque::new()),
             cond: Condvar::new(),
+            cond_space: Condvar::new(),
             stats: Mutex::new(LiveStats::default()),
             finished: Mutex::new(None),
         }
     }
 
+    /// Apply backpressure instead of dropping bridge frames so fast scrolling
+    /// preserves overlap continuity across consecutive frames.
     fn push_frame(&self, frame: Rgb8) {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() >= MAX_QUEUED_FRAMES {
-            // 有界缓冲：丢弃中间旧帧，保留最新帧以免收尾丢内容或内存膨胀
-            q.pop_front();
+        while q.len() >= MAX_QUEUED_FRAMES {
+            if self.stop.load(Ordering::Relaxed) || self.abort.load(Ordering::Relaxed) {
+                return;
+            }
+            let (guard, _) = self
+                .cond_space
+                .wait_timeout(q, Duration::from_millis(60))
+                .unwrap_or_else(|e| e.into_inner());
+            q = guard;
         }
         q.push_back(frame);
         self.cond.notify_one();
@@ -359,6 +373,7 @@ impl SharedSession {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(frame) = q.pop_front() {
+                self.cond_space.notify_one();
                 return Some(frame);
             }
             if self.stop.load(Ordering::Relaxed) || self.abort.load(Ordering::Relaxed) {
@@ -375,6 +390,7 @@ impl SharedSession {
     fn request_finish(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.cond.notify_all();
+        self.cond_space.notify_all();
     }
 
     fn request_cancel(&self) {
@@ -382,7 +398,24 @@ impl SharedSession {
         self.stop.store(true, Ordering::Relaxed);
         self.abort.store(true, Ordering::Relaxed);
         self.cond.notify_all();
+        self.cond_space.notify_all();
     }
+}
+
+fn scale_fit_rgb(src: &Rgb8, max_w: usize, max_h: usize) -> Option<Rgb8> {
+    if src.width == 0 || src.height == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    let ratio = (max_w as f64 / src.width as f64)
+        .min(max_h as f64 / src.height as f64)
+        .min(1.0);
+    let tw = ((src.width as f64 * ratio).round() as usize).max(1);
+    let th = ((src.height as f64 * ratio).round() as usize).max(1);
+    Some(if tw == src.width && th == src.height {
+        src.clone()
+    } else {
+        src.resize(tw, th)
+    })
 }
 
 fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedSession>) {
@@ -405,6 +438,13 @@ fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedS
                 thread::sleep(Duration::from_millis(20));
             }
         }
+        // Prefer persistent `zwlr_screencopy_manager_v1` (~2 ms/frame with damage
+        // tracking) and fall back once to `grim` if unavailable or failing.
+        let mut sc = crate::screencopy::ScreencopyCapturer::new(rect, None, || {
+            capture_shared.abort.load(Ordering::Relaxed)
+                || capture_shared.stop.load(Ordering::Relaxed)
+        })
+        .ok();
         let mut warmed = false;
         let mut consecutive_failures = 0u32;
         while !capture_shared.stop.load(Ordering::Relaxed)
@@ -414,9 +454,30 @@ fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedS
                 thread::sleep(Duration::from_millis(60));
                 continue;
             }
-            let res = capture::grab_region_interruptible(rect, DEFAULT_GRIM_TIMEOUT, || {
-                capture_shared.abort.load(Ordering::Relaxed)
-            });
+            let res = if let Some(capturer) = sc.as_mut() {
+                match capturer.capture(None, || {
+                    capture_shared.abort.load(Ordering::Relaxed)
+                        || capture_shared.stop.load(Ordering::Relaxed)
+                }) {
+                    Ok(frame) => Ok(frame),
+                    Err(crate::screencopy::ScreencopyError::Cancelled) => {
+                        Err(CaptureError::Cancelled)
+                    }
+                    Err(crate::screencopy::ScreencopyError::Timeout) => {
+                        // Drop persistent connection and fall back once to grim.
+                        sc = None;
+                        Err(CaptureError::Timeout)
+                    }
+                    Err(err) => {
+                        sc = None;
+                        Err(CaptureError::Failed(err.to_string()))
+                    }
+                }
+            } else {
+                capture::grab_region_interruptible(rect, DEFAULT_GRIM_TIMEOUT, || {
+                    capture_shared.abort.load(Ordering::Relaxed)
+                })
+            };
             match res {
                 Ok(frame) => {
                     consecutive_failures = 0;
@@ -469,6 +530,7 @@ fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedS
     thread::spawn(move || {
         let mut stitcher = Stitcher::new(max_diff, min_shift_px);
         let mut capture_thread = Some(capture_handle);
+        let mut last_preview_at = Instant::now() - PREVIEW_MIN_INTERVAL;
 
         loop {
             if stitch_shared.abort.load(Ordering::Relaxed) {
@@ -476,13 +538,31 @@ fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedS
             }
             if let Some(frame) = stitch_shared.pop_frame_or_wait() {
                 stitcher.add(&frame);
-                let thumb = stitcher.preview_thumbnail(PREVIEW_MAX_W, PREVIEW_MAX_H);
-                let (preview_dims, preview_tex) = match thumb {
-                    Some(rgb) => (
-                        Some((rgb.width, rgb.height)),
-                        Some(rgb8_to_render_image(&rgb)),
-                    ),
-                    None => (None, None),
+                let decision = stitcher.last_decision;
+                let needs_preview = match decision {
+                    Some(StitchDecision::Stationary) => {
+                        last_preview_at.elapsed() >= Duration::from_secs(1)
+                            && stitcher.frames_used == 1
+                    }
+                    _ => {
+                        last_preview_at.elapsed() >= PREVIEW_MIN_INTERVAL
+                            || stitcher.last_added > 0
+                            || stitcher.frames_used <= 1
+                    }
+                };
+                // Show the live viewport (never stuck on the tail when scrolling up
+                // or revisiting), while pairing with `anchor_pos` for the position rail.
+                let (preview_dims, preview_tex) = if needs_preview {
+                    last_preview_at = Instant::now();
+                    match scale_fit_rgb(&frame, PREVIEW_MAX_W, PREVIEW_MAX_H) {
+                        Some(rgb) => (
+                            Some((rgb.width, rgb.height)),
+                            Some(rgb8_to_render_image(&rgb)),
+                        ),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
                 };
                 let mut st = stitch_shared
                     .stats
@@ -490,23 +570,27 @@ fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedS
                     .unwrap_or_else(|e| e.into_inner());
                 st.frames_used = stitcher.frames_used;
                 st.current_height = stitcher.current_height();
+                st.anchor_pos = stitcher.anchor_pos();
+                st.view_height = frame.height;
                 st.last_added = stitcher.last_added;
-                st.last_decision = stitcher.last_decision;
+                st.last_decision = decision;
                 st.last_recovered = stitcher.last_recovered;
                 st.resource_limited = stitcher.resource_limited();
-                if matches!(stitcher.last_decision, Some(StitchDecision::Rejected)) {
+                if matches!(decision, Some(StitchDecision::Rejected)) {
                     st.rejected_streak = st.rejected_streak.saturating_add(1);
                 } else if matches!(
-                    stitcher.last_decision,
+                    decision,
                     Some(
                         StitchDecision::Accepted
                             | StitchDecision::Seed
                             | StitchDecision::Reanchored
+                            | StitchDecision::Revisit
                     )
                 ) {
                     st.rejected_streak = 0;
                 }
                 if preview_tex.is_some() {
+                    st.preview_seq = st.preview_seq.saturating_add(1);
                     st.preview_thumb = preview_tex;
                     st.preview_dims = preview_dims;
                 }
@@ -839,6 +923,8 @@ struct LongshotView {
     placement: CapsulePlacement,
     is_layer_shell: bool,
     stats: LiveStats,
+    last_preview_seq: u64,
+    stale_images: Vec<Arc<RenderImage>>,
     paused: bool,
     preview_expanded: bool,
     paper_collapsed: Arc<RenderImage>,
@@ -877,6 +963,8 @@ impl LongshotView {
             placement,
             is_layer_shell,
             stats: LiveStats::default(),
+            last_preview_seq: 0,
+            stale_images: Vec::new(),
             paused: false,
             preview_expanded: false,
             paper_collapsed: build_paper_texture(CAPSULE_W, CAPSULE_H_COLLAPSED),
@@ -932,15 +1020,22 @@ impl LongshotView {
         self.stats.frames_grabbed = st.frames_grabbed;
         self.stats.frames_used = st.frames_used;
         self.stats.current_height = st.current_height;
+        self.stats.anchor_pos = st.anchor_pos;
+        self.stats.view_height = st.view_height;
         self.stats.last_added = st.last_added;
         self.stats.last_decision = st.last_decision;
         self.stats.last_recovered = st.last_recovered;
         self.stats.rejected_streak = st.rejected_streak;
         self.stats.retrying = st.retrying;
         self.stats.resource_limited = st.resource_limited;
-        if st.preview_thumb.is_some() {
-            self.stats.preview_thumb = st.preview_thumb.clone();
+        if st.preview_seq != self.last_preview_seq
+            && let Some(next_tex) = st.preview_thumb.clone()
+        {
+            self.last_preview_seq = st.preview_seq;
             self.stats.preview_dims = st.preview_dims;
+            if let Some(old) = self.stats.preview_thumb.replace(next_tex) {
+                self.stale_images.push(old);
+            }
         }
         drop(st);
         let finished = shared
@@ -1147,10 +1242,10 @@ fn derive_capsule_status(
             NoticeTone::Error,
         );
     }
-    if stats.rejected_streak >= 3 {
+    if stats.rejected_streak >= 2 {
         return (
             CapsuleState::Warning,
-            "连续数帧未能可靠匹配，请放慢滚动速度".into(),
+            "滚动过快或画面跳变，请稍回滚一点以衔接".into(),
             NoticeTone::Warn,
         );
     }
@@ -1176,7 +1271,10 @@ fn derive_capsule_status(
 }
 
 impl Render for LongshotView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.stale_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
         if self.placement.layout == CapsuleLayout::Hidden {
             return div().size_full().bg(transparent_black());
         }
@@ -1227,10 +1325,20 @@ impl Render for LongshotView {
 
         let preview_caption = match self.stats.preview_dims {
             Some((w, h)) => format!(
-                "实时卷尾缩略 {w}×{h}（原图总高 {} px）",
-                self.stats.current_height
+                "实时画面 {w}×{h} · 总高 {} px（锚点 {}）",
+                self.stats.current_height,
+                self.stats.anchor_pos.max(0)
             ),
-            None => "实时卷尾缩略预览".to_string(),
+            None => "实时画面预览".to_string(),
+        };
+
+        let preview_position = if self.stats.current_height > 0 && self.stats.view_height > 0 {
+            let total = self.stats.current_height as f32;
+            let start = self.stats.anchor_pos.max(0) as f32 / total;
+            let end = (self.stats.anchor_pos.max(0) + self.stats.view_height as i64) as f32 / total;
+            Some((start, end))
+        } else {
+            None
         };
 
         let props = CapsuleProps {
@@ -1244,6 +1352,7 @@ impl Render for LongshotView {
             preview_allowed: self.placement.can_expand,
             preview_tex: self.stats.preview_thumb.clone(),
             preview_caption: preview_caption.into(),
+            preview_position,
             finish_enabled: true,
             pause_enabled: true,
         };

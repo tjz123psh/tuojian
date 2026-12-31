@@ -406,8 +406,7 @@ fn service_fallback_notice(action: Action) -> (&'static str, &'static str) {
 
 /// `execv` into a GUI binary. Only returns on failure.
 fn handover(program: &str, args: &[String]) -> anyhow::Result<u8> {
-    ui::exec(program, args)?;
-    unreachable!("execv 成功时不会返回")
+    match ui::exec(program, args)? {}
 }
 
 fn status(json: bool) -> anyhow::Result<u8> {

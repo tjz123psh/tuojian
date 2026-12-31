@@ -57,9 +57,8 @@ fn sibling(executable: &Path, program: &str, strict: bool) -> Option<PathBuf> {
 
 /// Replace this process with `program`, passing `args` after the binary name.
 ///
-/// Returns only on failure. No `LD_PRELOAD` juggling is needed here: the GUI
-/// binary links gtk4-layer-shell at build time, so the initialisation order
-/// problem that forced the Python version to preload the library is gone.
+/// Returns only on failure. No `LD_PRELOAD` juggling is needed here: the GPUI
+/// frontend speaks Wayland directly and carries no GTK dependency.
 pub fn exec(program: &str, args: &[String]) -> Result<std::convert::Infallible> {
     let path = locate(program).with_context(|| {
         if tuojian_core::build_info::is_managed_location() {

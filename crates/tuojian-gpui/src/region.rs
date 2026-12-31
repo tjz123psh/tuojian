@@ -690,87 +690,11 @@ impl RegionView {
     }
 
     fn make_initial_draft(&self, start: (f32, f32)) -> Option<Annotation> {
-        let s = self.style;
-        let zero = Rect::new(start.0 as i32, start.1 as i32, 0, 0);
-        Some(match self.tool {
-            Tool::Pen => Annotation::Pen {
-                points: vec![start],
-                color: s.color,
-                width: s.stroke_width,
-            },
-            Tool::Highlighter => Annotation::Highlighter {
-                points: vec![start],
-                color: s.color,
-                width: s.stroke_width,
-            },
-            Tool::Line => Annotation::Line {
-                start,
-                end: start,
-                color: s.color,
-                width: s.stroke_width,
-            },
-            Tool::Arrow => Annotation::Arrow {
-                start,
-                end: start,
-                color: s.color,
-                width: s.stroke_width,
-            },
-            Tool::Rect => Annotation::Rect {
-                rect: zero,
-                color: s.color,
-                width: s.stroke_width,
-                filled: s.filled,
-                rounded: s.rounded,
-            },
-            Tool::Ellipse => Annotation::Ellipse {
-                rect: zero,
-                color: s.color,
-                width: s.stroke_width,
-                filled: s.filled,
-            },
-            Tool::Opaque => Annotation::Opaque {
-                rect: zero,
-                color: s.color,
-            },
-            Tool::Mosaic => Annotation::Mosaic {
-                rect: zero,
-                block: (6 + (s.stroke_width as usize)).clamp(8, 28),
-            },
-            Tool::Blur => Annotation::Blur {
-                rect: zero,
-                radius: (4 + (s.stroke_width as usize / 2)).clamp(4, 18),
-            },
-            Tool::Select | Tool::Step | Tool::Text | Tool::Eyedropper => return None,
-        })
+        make_initial_draft_for(self.tool, self.style, start)
     }
 
     fn update_draft(&mut self, start: (f32, f32), end: (f32, f32)) {
-        let r = Rect::new(
-            start.0.round() as i32,
-            start.1.round() as i32,
-            (end.0 - start.0).round() as i32,
-            (end.1 - start.1).round() as i32,
-        )
-        .normalized();
-        if let Some(d) = &mut self.draft {
-            match d {
-                Annotation::Pen { points, .. } | Annotation::Highlighter { points, .. } => {
-                    if points
-                        .last()
-                        .is_none_or(|p| (p.0 - end.0).hypot(p.1 - end.1) >= 2.0)
-                    {
-                        points.push(end);
-                    }
-                }
-                Annotation::Line { end: e, .. } | Annotation::Arrow { end: e, .. } => *e = end,
-                Annotation::Rect { rect, .. }
-                | Annotation::Ellipse { rect, .. }
-                | Annotation::Opaque { rect, .. }
-                | Annotation::Mosaic { rect, .. }
-                | Annotation::Blur { rect, .. } => *rect = r,
-                Annotation::Step { .. } | Annotation::Text { .. } => {}
-            }
-        }
+        update_draft_item(&mut self.draft, start, end);
     }
 
     fn render_dim_veil(&self, sel: Option<Rect>) -> impl IntoElement {
@@ -1674,8 +1598,106 @@ fn draft_hsla(color: u32, alpha: f32) -> Hsla {
     .into()
 }
 
+pub(crate) fn make_initial_draft_for(
+    tool: Tool,
+    s: AnnotationStyle,
+    start: (f32, f32),
+) -> Option<Annotation> {
+    let zero = Rect::new(start.0 as i32, start.1 as i32, 0, 0);
+    Some(match tool {
+        Tool::Pen => Annotation::Pen {
+            points: vec![start],
+            color: s.color,
+            width: s.stroke_width,
+        },
+        Tool::Highlighter => Annotation::Highlighter {
+            points: vec![start],
+            color: s.color,
+            width: s.stroke_width,
+        },
+        Tool::Line => Annotation::Line {
+            start,
+            end: start,
+            color: s.color,
+            width: s.stroke_width,
+        },
+        Tool::Arrow => Annotation::Arrow {
+            start,
+            end: start,
+            color: s.color,
+            width: s.stroke_width,
+        },
+        Tool::Rect => Annotation::Rect {
+            rect: zero,
+            color: s.color,
+            width: s.stroke_width,
+            filled: s.filled,
+            rounded: s.rounded,
+        },
+        Tool::Ellipse => Annotation::Ellipse {
+            rect: zero,
+            color: s.color,
+            width: s.stroke_width,
+            filled: s.filled,
+        },
+        Tool::Opaque => Annotation::Opaque {
+            rect: zero,
+            color: s.color,
+        },
+        Tool::Mosaic => Annotation::Mosaic {
+            rect: zero,
+            block: (6 + (s.stroke_width as usize)).clamp(8, 28),
+        },
+        Tool::Blur => Annotation::Blur {
+            rect: zero,
+            radius: (4 + (s.stroke_width as usize / 2)).clamp(4, 18),
+        },
+        Tool::Select | Tool::Step | Tool::Text | Tool::Eyedropper => return None,
+    })
+}
+
+pub(crate) fn update_draft_item(
+    draft: &mut Option<Annotation>,
+    start: (f32, f32),
+    end: (f32, f32),
+) {
+    let r = Rect::new(
+        start.0.round() as i32,
+        start.1.round() as i32,
+        (end.0 - start.0).round() as i32,
+        (end.1 - start.1).round() as i32,
+    )
+    .normalized();
+    if let Some(d) = draft {
+        match d {
+            Annotation::Pen { points, .. } | Annotation::Highlighter { points, .. } => {
+                if points
+                    .last()
+                    .is_none_or(|p| (p.0 - end.0).hypot(p.1 - end.1) >= 2.0)
+                {
+                    points.push(end);
+                }
+            }
+            Annotation::Line { end: e, .. } | Annotation::Arrow { end: e, .. } => *e = end,
+            Annotation::Rect { rect, .. }
+            | Annotation::Ellipse { rect, .. }
+            | Annotation::Opaque { rect, .. }
+            | Annotation::Mosaic { rect, .. }
+            | Annotation::Blur { rect, .. } => *rect = r,
+            Annotation::Step { .. } | Annotation::Text { .. } => {}
+        }
+    }
+}
+
 /// 拖拽期间的零拷贝 GPU 草稿预览（松手后由 `tiny-skia` 精确光栅化落盘，保证导出与预览一致）。
-fn render_draft_overlay(draft: Annotation) -> AnyElement {
+pub(crate) fn render_draft_overlay(draft: Annotation) -> AnyElement {
+    render_draft_overlay_scaled(draft, 1.0)
+}
+
+/// 带缩放倍率的零拷贝 GPU 草稿预览：所有坐标与线宽按原图空间计算后再映射至当前视口，
+/// 并在 `canvas` 绘制阶段叠加 `bounds.origin`，避免非全屏容器（如展卷查看器）偏移。
+pub(crate) fn render_draft_overlay_scaled(draft: Annotation, zoom: f32) -> AnyElement {
+    let z = zoom.max(0.01);
     match draft {
         Annotation::Opaque { rect, color } => {
             let r = rect.normalized();
@@ -1684,10 +1706,10 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
             }
             div()
                 .absolute()
-                .left(px(r.x as f32))
-                .top(px(r.y as f32))
-                .w(px(r.w as f32))
-                .h(px(r.h as f32))
+                .left(px(r.x as f32 * z))
+                .top(px(r.y as f32 * z))
+                .w(px(r.w as f32 * z))
+                .h(px(r.h as f32 * z))
                 .bg(c(color))
                 .into_any_element()
         }
@@ -1703,21 +1725,21 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
                 return div().into_any_element();
             }
             let rad = if rounded {
-                10.0f32.min(r.w as f32 * 0.35).min(r.h as f32 * 0.35)
+                10.0f32.min(r.w as f32 * 0.35).min(r.h as f32 * 0.35) * z
             } else {
                 0.0
             };
             let base = div()
                 .absolute()
-                .left(px(r.x as f32))
-                .top(px(r.y as f32))
-                .w(px(r.w as f32))
-                .h(px(r.h as f32))
+                .left(px(r.x as f32 * z))
+                .top(px(r.y as f32 * z))
+                .w(px(r.w as f32 * z))
+                .h(px(r.h as f32 * z))
                 .rounded(px(rad));
             if filled {
                 base.bg(c(color)).into_any_element()
             } else {
-                base.border(px(width.max(1.0)))
+                base.border(px((width.max(1.0) * z).max(1.0)))
                     .border_color(c(color))
                     .into_any_element()
             }
@@ -1734,15 +1756,15 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
             }
             let base = div()
                 .absolute()
-                .left(px(r.x as f32))
-                .top(px(r.y as f32))
-                .w(px(r.w as f32))
-                .h(px(r.h as f32))
+                .left(px(r.x as f32 * z))
+                .top(px(r.y as f32 * z))
+                .w(px(r.w as f32 * z))
+                .h(px(r.h as f32 * z))
                 .rounded_full();
             if filled {
                 base.bg(c(color)).into_any_element()
             } else {
-                base.border(px(width.max(1.0)))
+                base.border(px((width.max(1.0) * z).max(1.0)))
                     .border_color(c(color))
                     .into_any_element()
             }
@@ -1751,7 +1773,7 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
             points,
             color,
             width,
-        } => vector_polyline_canvas(points, draft_hsla(color, 1.0), width.max(1.0)),
+        } => vector_polyline_canvas(points, draft_hsla(color, 1.0), width.max(1.0), z),
         Annotation::Highlighter {
             points,
             color,
@@ -1760,19 +1782,20 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
             points,
             draft_hsla(color, 88.0 / 255.0),
             (width * 3.4).max(12.0),
+            z,
         ),
         Annotation::Line {
             start,
             end,
             color,
             width,
-        } => vector_polyline_canvas(vec![start, end], draft_hsla(color, 1.0), width.max(1.0)),
+        } => vector_polyline_canvas(vec![start, end], draft_hsla(color, 1.0), width.max(1.0), z),
         Annotation::Arrow {
             start,
             end,
             color,
             width,
-        } => arrow_draft_canvas(start, end, draft_hsla(color, 1.0), width.max(1.0)),
+        } => arrow_draft_canvas(start, end, draft_hsla(color, 1.0), width.max(1.0), z),
         Annotation::Mosaic { .. }
         | Annotation::Blur { .. }
         | Annotation::Step { .. }
@@ -1780,20 +1803,33 @@ fn render_draft_overlay(draft: Annotation) -> AnyElement {
     }
 }
 
-fn vector_polyline_canvas(points: Vec<(f32, f32)>, color: Hsla, width: f32) -> AnyElement {
+fn vector_polyline_canvas(
+    points: Vec<(f32, f32)>,
+    color: Hsla,
+    width: f32,
+    zoom: f32,
+) -> AnyElement {
     if points.is_empty() {
         return div().into_any_element();
     }
     canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
-            let mut pb = PathBuilder::stroke(px(width));
-            pb.move_to(point(px(points[0].0), px(points[0].1)));
+        move |bounds, _, window, _| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let mut pb = PathBuilder::stroke(px((width * zoom).max(1.0)));
+            pb.move_to(point(
+                px(ox + points[0].0 * zoom),
+                px(oy + points[0].1 * zoom),
+            ));
             if points.len() == 1 {
-                pb.line_to(point(px(points[0].0 + 0.5), px(points[0].1)));
+                pb.line_to(point(
+                    px(ox + (points[0].0 + 0.5) * zoom),
+                    px(oy + points[0].1 * zoom),
+                ));
             } else {
                 for &(x, y) in &points[1..] {
-                    pb.line_to(point(px(x), px(y)));
+                    pb.line_to(point(px(ox + x * zoom), px(oy + y * zoom)));
                 }
             }
             if let Ok(path) = pb.build() {
@@ -1806,25 +1842,36 @@ fn vector_polyline_canvas(points: Vec<(f32, f32)>, color: Hsla, width: f32) -> A
     .into_any_element()
 }
 
-fn arrow_draft_canvas(start: (f32, f32), end: (f32, f32), color: Hsla, width: f32) -> AnyElement {
+fn arrow_draft_canvas(
+    start: (f32, f32),
+    end: (f32, f32),
+    color: Hsla,
+    width: f32,
+    zoom: f32,
+) -> AnyElement {
     canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
+        move |bounds, _, window, _| {
             let dx = end.0 - start.0;
             let dy = end.1 - start.1;
             let len = (dx * dx + dy * dy).sqrt();
             if len < 2.0 {
                 return;
             }
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
             let ux = dx / len;
             let uy = dy / len;
             let head_len = (width * 4.2).max(12.0).min(len * 0.65);
             let head_half_w = head_len * 0.42;
             let shaft_end = (end.0 - ux * head_len * 0.72, end.1 - uy * head_len * 0.72);
 
-            let mut shaft = PathBuilder::stroke(px(width));
-            shaft.move_to(point(px(start.0), px(start.1)));
-            shaft.line_to(point(px(shaft_end.0), px(shaft_end.1)));
+            let mut shaft = PathBuilder::stroke(px((width * zoom).max(1.0)));
+            shaft.move_to(point(px(ox + start.0 * zoom), px(oy + start.1 * zoom)));
+            shaft.line_to(point(
+                px(ox + shaft_end.0 * zoom),
+                px(oy + shaft_end.1 * zoom),
+            ));
             if let Ok(path) = shaft.build() {
                 window.paint_path(path, color);
             }
@@ -1834,9 +1881,15 @@ fn arrow_draft_canvas(start: (f32, f32), end: (f32, f32), color: Hsla, width: f3
             let px_off = -uy * head_half_w;
             let py_off = ux * head_half_w;
             let mut head = PathBuilder::fill();
-            head.move_to(point(px(end.0), px(end.1)));
-            head.line_to(point(px(bx + px_off), px(by + py_off)));
-            head.line_to(point(px(bx - px_off), px(by - py_off)));
+            head.move_to(point(px(ox + end.0 * zoom), px(oy + end.1 * zoom)));
+            head.line_to(point(
+                px(ox + (bx + px_off) * zoom),
+                px(oy + (by + py_off) * zoom),
+            ));
+            head.line_to(point(
+                px(ox + (bx - px_off) * zoom),
+                px(oy + (by - py_off) * zoom),
+            ));
             head.close();
             if let Ok(path) = head.build() {
                 window.paint_path(path, color);
@@ -1848,7 +1901,7 @@ fn arrow_draft_canvas(start: (f32, f32), end: (f32, f32), color: Hsla, width: f3
     .into_any_element()
 }
 
-fn tb_action(
+pub(crate) fn tb_action(
     id: impl Into<ElementId>,
     label: &'static str,
     enabled: bool,
@@ -1874,7 +1927,7 @@ fn tb_action(
         .child(label)
 }
 
-fn toggle_chip(
+pub(crate) fn toggle_chip(
     id: impl Into<ElementId>,
     label: &'static str,
     active: bool,

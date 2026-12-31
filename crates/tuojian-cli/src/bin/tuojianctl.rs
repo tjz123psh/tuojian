@@ -6,8 +6,7 @@
 //! `execv`s the full `tuojian` binary so a keypress never silently does nothing.
 //!
 //! Successor of the Python `fastctl.py`, minus the `LD_PRELOAD` injection: the
-//! GUI binary links gtk4-layer-shell at build time, so the library no longer
-//! has to be forced in ahead of GTK.
+//! GPUI frontend speaks Wayland directly and carries no GTK dependency.
 
 use std::ffi::CString;
 use std::path::PathBuf;

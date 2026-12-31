@@ -96,6 +96,9 @@ pub struct CapsuleProps {
     pub preview_allowed: bool,
     pub preview_tex: Option<Arc<RenderImage>>,
     pub preview_caption: SharedString,
+    /// Normalized `(start, end)` within `0.0..=1.0` showing where the current
+    /// viewport sits inside the accumulated long-shot canvas.
+    pub preview_position: Option<(f32, f32)>,
     pub finish_enabled: bool,
     pub pause_enabled: bool,
 }
@@ -290,21 +293,56 @@ pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl
                             .min_h_0()
                             .w_full()
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(match props.preview_tex {
-                                Some(tex) => img(tex)
-                                    .max_w_full()
-                                    .max_h_full()
-                                    .object_fit(ObjectFit::Contain)
-                                    .into_any_element(),
-                                None => div()
-                                    .font_family(FONT_SERIF)
-                                    .text_size(px(11.5))
-                                    .text_color(c(INK_RULE_LIGHT))
-                                    .child("等待首帧拼入卷轴…")
-                                    .into_any_element(),
+                            .flex_row()
+                            .items_stretch()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .child(match props.preview_tex {
+                                        Some(tex) => img(tex)
+                                            .max_w_full()
+                                            .max_h_full()
+                                            .object_fit(ObjectFit::Contain)
+                                            .into_any_element(),
+                                        None => div()
+                                            .font_family(FONT_SERIF)
+                                            .text_size(px(11.5))
+                                            .text_color(c(INK_RULE_LIGHT))
+                                            .child("等待首帧拼入卷轴…")
+                                            .into_any_element(),
+                                    }),
+                            )
+                            .when_some(props.preview_position, |row, (start, end)| {
+                                let top_pct = start.clamp(0.0, 1.0);
+                                let span_pct = (end - start).clamp(0.08, 1.0);
+                                let top_pct = top_pct.min(1.0 - span_pct);
+                                let track_h = 158.0f32;
+                                row.child(
+                                    div()
+                                        .w(px(5.))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .rounded(px(2.))
+                                        .bg(hsla(0.08, 0.12, 0.92, 0.16))
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(px(0.))
+                                                .right(px(0.))
+                                                .top(px(top_pct * track_h))
+                                                .h(px((span_pct * track_h).max(12.0)))
+                                                .rounded(px(2.))
+                                                .bg(c(CINNABAR)),
+                                        ),
+                                )
                             }),
                     )
                     .child(

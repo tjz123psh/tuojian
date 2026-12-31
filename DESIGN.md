@@ -15,7 +15,7 @@
 | `tuojian` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release` |
 | `tuojian-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、平滑缩放钉图、「展卷」查看器、OCR/翻译结果窗、设置工作台 |
 | `tuojian-tray` | 无（`ksni`） | 托盘图标与 DBusMenu（由桌面壳按系统主题渲染） |
-| `tuojian-ui` | 仅 `gtk4::gio`/`glib` | 精简伴生进程（约 `802 KB`，旧 GTK 界面已于 `0.4.0` 移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `tuojian-gpui preview-file`） |
+| `tuojian-ui` | 仅 `gio`/`glib`（无 GTK） | 精简伴生进程（旧 GTK 界面与 `gtk4` 依赖已于 `0.4.0` 完全移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `tuojian-gpui preview-file`） |
 
 **为什么不做成一个二进制**：快捷键客户端 `tuojianctl` 不链接 GPUI/Vulkan/GTK/clap/regex，仅数毫秒即可把 JSON 投递给常驻守护进程。
 

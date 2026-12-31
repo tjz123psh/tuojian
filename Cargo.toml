@@ -36,12 +36,16 @@ sha2 = "=0.10.9"
 toml = "=1.1.2"
 ureq = { version = "=3.3.0", features = ["json"] }
 
-# Temporary files for private recovery and portal tests.
+# Temporary files for private recovery, portal tests, and screencopy wl_shm backing.
 tempfile = "=3.27.0"
+memmap2 = "=0.9.11"
+wayland-client = "=0.31.14"
+wayland-protocols = { version = "=0.32.13", features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 
-# Minimal GLib/GTK binding kept for `tuojian-ui` (`shortcuts-service` uses
-# `gtk4::gio` / `gtk4::glib` without creating GTK windows).
-gtk4 = { version = "=0.11.4", features = ["v4_12"] }
+# Minimal GLib/GIO binding kept for `tuojian-ui` (`shortcuts-service` uses
+# `gio` / `glib` only, with no GTK4 dependency).
+gio = "=0.22.8"
 glib = "=0.22.8"
 
 # GPUI frontend (Phase 1+ local migration alongside tuojian-ui).

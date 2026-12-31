@@ -353,7 +353,8 @@ Target: {build['target']}; profile: {build['profile']}; source dirty: {str(build
 
 This is a binary bundle, not a source/developer backup. It contains no screenshots,
 user configuration, editable source images, recovery assets or compositor bindings.
-Requires Arch Linux / Wayland, GTK >= 4.12 and gtk4-layer-shell. Capture uses
+Requires Arch Linux / Wayland (glib2, wayland, libxkbcommon, libxkbcommon-x11,
+fontconfig, freetype2, vulkan-icd-loader). Capture uses
 KWin ScreenShot2 on KDE or grim on wlroots/niri; clipboard, notifications and OCR
 also use wl-clipboard, libnotify and Tesseract language data.
 No dependency is installed automatically by this bundle.

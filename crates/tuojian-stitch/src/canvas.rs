@@ -26,8 +26,8 @@ pub enum Side {
     Bottom,
 }
 
-/// Thumbnail width in px, matching the Python `_preview_w`.
-const PREVIEW_WIDTH: usize = 220;
+/// Thumbnail width in px, matching the live capsule preview drawer width.
+const PREVIEW_WIDTH: usize = 352;
 
 struct MatchBlock {
     cols: Cols,

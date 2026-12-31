@@ -23,9 +23,10 @@ use crate::canvas::{Canvas, Side};
 use crate::fixed_regions::FixedRegionDetector;
 use crate::offline::{self, KEYFRAME_MEMORY_LIMIT, Keyframe, KeyframeReason, OfflineCtx};
 use crate::scoring::{
-    MAX_PIXEL_DIFF, MIN_CHANGED_FRACTION, Mask, ROBUST_MAX_PIXEL_DIFF, col_diff, is_false_motion,
-    pixel_change_fraction, pixel_overlap_diff, positioned_col_diff, robust_col_diff,
-    robust_pixel_overlap_diff,
+    MAX_ACTIVE_PIXEL_DIFF, MAX_PIXEL_DIFF, MIN_CHANGED_FRACTION, Mask,
+    ROBUST_MAX_ACTIVE_PIXEL_DIFF, ROBUST_MAX_PIXEL_DIFF, active_pixel_overlap_diff, col_diff,
+    is_false_motion, pixel_change_fraction, pixel_overlap_diff, positioned_col_diff,
+    robust_col_diff, robust_pixel_overlap_diff,
 };
 use crate::signature::{
     Cols, Sparse, compute_cols, content_bottom_ignore, content_top_ignore, effective_min_overlap,
@@ -41,8 +42,8 @@ pub const RESOURCE_LIMIT_WARNING: &str =
 const HISTORY_LEN: usize = 6;
 /// A full-canvas miss first ranks every position with this small deterministic
 /// fingerprint, then pays viewport-height scoring for only the best candidates.
-const CANVAS_PROBE_ROWS: usize = 16;
-const CANVAS_PROBE_COLUMNS: usize = 6;
+const CANVAS_PROBE_ROWS: usize = 20;
+const CANVAS_PROBE_COLUMNS: usize = 24;
 const CANVAS_CANDIDATES_PER_GATE: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +257,11 @@ impl Stitcher {
 
     pub fn current_height(&self) -> usize {
         self.canvas.height()
+    }
+
+    /// Canvas row corresponding to the top edge of the most recently anchored frame.
+    pub fn anchor_pos(&self) -> i64 {
+        self.anchor_pos
     }
 
     pub fn keyframe_memory_used(&self) -> usize {
@@ -568,7 +574,7 @@ impl Stitcher {
         columns: Option<&[bool]>,
         history_match: Option<(f32, f32)>,
     ) -> Option<CanvasCandidate> {
-        let probe_columns = canvas_probe_columns(current_pixels.columns, columns);
+        let probe_columns = canvas_probe_columns_informative(current_pixels, columns);
         let (canvas_cols, canvas_probe_pixels) =
             self.canvas.matching_snapshot(columns, &probe_columns)?;
         if current_cols.height == 0 || canvas_cols.height < current_cols.height {
@@ -601,7 +607,7 @@ impl Stitcher {
             .height
             .saturating_sub(effective_min_overlap(search.current_cols.height))
             as u64;
-        let probe_rows = canvas_probe_rows(search.current_cols.height, search.mask.rows);
+        let probe_rows = canvas_probe_rows_informative(search.current_cols, search.mask.rows);
         if probe_rows.is_empty()
             || search.canvas_probe_pixels.columns == 0
             || search.canvas_probe_pixels.columns != search.current_probe_pixels.columns
@@ -700,6 +706,11 @@ impl Stitcher {
         } else {
             MAX_PIXEL_DIFF
         };
+        let active_limit = if robust {
+            ROBUST_MAX_ACTIVE_PIXEL_DIFF
+        } else {
+            MAX_ACTIVE_PIXEL_DIFF
+        };
         candidates.into_iter().find_map(|(diff, position)| {
             let canvas_pixels = self
                 .canvas
@@ -710,6 +721,16 @@ impl Stitcher {
                 pixel_overlap_diff(&canvas_pixels, search.current_pixels, 0, &search.mask)
             };
             if pixel_diff > pixel_limit {
+                return None;
+            }
+            let active_diff = active_pixel_overlap_diff(
+                &canvas_pixels,
+                search.current_pixels,
+                0,
+                &search.mask,
+                robust,
+            );
+            if active_diff > active_limit {
                 return None;
             }
 
@@ -764,6 +785,12 @@ impl Stitcher {
         self.temporal_discontinuity = true;
 
         self.observe_fixed_regions(pixels);
+        // Drop stale pre-jump history entries far from the recovered anchor so a
+        // later similar card or dark screenshot cannot wormhole back and append
+        // duplicate rows past the bottom of the canvas.
+        let keep_radius = arr.height as u64;
+        self.history
+            .retain(|tracked| tracked.position.abs_diff(known.position) <= keep_radius);
         self.push_history(Tracked {
             cols: Arc::clone(cols),
             pixels: Arc::clone(pixels),
@@ -1350,12 +1377,32 @@ fn find_shift_for(
         } else {
             f32::INFINITY
         };
+        let active_limit = if robust {
+            ROBUST_MAX_ACTIVE_PIXEL_DIFF
+        } else {
+            MAX_ACTIVE_PIXEL_DIFF
+        };
+        let active_diff = if offset == 0 {
+            0.0
+        } else if diff <= max_diff
+            && aligned
+                <= if robust {
+                    ROBUST_MAX_PIXEL_DIFF
+                } else {
+                    MAX_PIXEL_DIFF
+                }
+        {
+            active_pixel_overlap_diff(last_pixels, pixels, offset, mask, robust)
+        } else {
+            f32::INFINITY
+        };
         let candidate = ScoredShift {
             shift: offset,
             diff,
             aligned,
             changed,
-            false_motion: is_false_motion(aligned, stationary, changed, robust),
+            false_motion: is_false_motion(aligned, stationary, changed, robust)
+                || (offset != 0 && active_diff > active_limit),
             robust,
             ambiguous: false,
         };
@@ -1403,23 +1450,84 @@ struct CanvasRank {
     position: usize,
 }
 
-fn canvas_probe_rows(height: usize, excluded: Option<&[bool]>) -> Vec<usize> {
+fn canvas_probe_rows_informative(current_cols: &Cols, excluded: Option<&[bool]>) -> Vec<usize> {
+    let height = current_cols.height;
     let top = content_top_ignore(height);
     let end = height.saturating_sub(content_bottom_ignore(height));
     let usable_mask = excluded.filter(|mask| mask.len() == height);
-    let active: Vec<usize> = (top..end)
+    let mut active: Vec<usize> = (top..end)
         .filter(|row| !usable_mask.is_some_and(|mask| mask[*row]))
         .collect();
-    evenly_spaced(&active, CANVAS_PROBE_ROWS)
+    if active.len() <= CANVAS_PROBE_ROWS {
+        return active;
+    }
+    // Bias probes toward rows with actual edge/contrast energy instead of empty
+    // whitespace gaps between forum posts, while keeping spatial spread.
+    let half = CANVAS_PROBE_ROWS / 2;
+    let mut chosen = evenly_spaced(&active, half);
+    active.sort_by(|&a, &b| {
+        let ra = current_cols.row(a);
+        let rb = current_cols.row(b);
+        let ea = ra[1] + ra[2];
+        let eb = rb[1] + rb[2];
+        eb.total_cmp(&ea)
+    });
+    for row in active {
+        if chosen.len() >= CANVAS_PROBE_ROWS {
+            break;
+        }
+        if !chosen.contains(&row) {
+            chosen.push(row);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
 }
 
-fn canvas_probe_columns(columns: usize, excluded: Option<&[bool]>) -> Vec<usize> {
+fn canvas_probe_columns_informative(
+    current_pixels: &Sparse,
+    excluded: Option<&[bool]>,
+) -> Vec<usize> {
+    let columns = current_pixels.columns;
     let usable_mask = excluded
         .filter(|mask| mask.len() == columns && mask.iter().filter(|value| !**value).count() >= 4);
     let active: Vec<usize> = (0..columns)
         .filter(|column| !usable_mask.is_some_and(|mask| mask[*column]))
         .collect();
-    evenly_spaced(&active, CANVAS_PROBE_COLUMNS)
+    if active.len() <= CANVAS_PROBE_COLUMNS {
+        return active;
+    }
+    // Prefer columns with vertical luminance variance so wide flat white page
+    // margins do not waste the canvas probe budget.
+    let mut scored: Vec<(usize, u64)> = active
+        .iter()
+        .map(|&col| {
+            let base = col * 3;
+            let mut energy = 0u64;
+            let mut prev = current_pixels.row(0);
+            for y in (4..current_pixels.height).step_by(4) {
+                let row = current_pixels.row(y);
+                energy += u64::from(row[base].abs_diff(prev[base]))
+                    + u64::from(row[base + 1].abs_diff(prev[base + 1]))
+                    + u64::from(row[base + 2].abs_diff(prev[base + 2]));
+                prev = row;
+            }
+            (col, energy)
+        })
+        .collect();
+    let half = CANVAS_PROBE_COLUMNS / 2;
+    let mut chosen = evenly_spaced(&active, half);
+    scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (col, _) in scored {
+        if chosen.len() >= CANVAS_PROBE_COLUMNS {
+            break;
+        }
+        if !chosen.contains(&col) {
+            chosen.push(col);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
 }
 
 fn evenly_spaced(values: &[usize], limit: usize) -> Vec<usize> {

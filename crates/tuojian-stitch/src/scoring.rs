@@ -15,6 +15,15 @@ use crate::signature::{
     Cols, Sparse, content_overlap_bounds, effective_min_overlap, overlap_window, trimmed_mean,
 };
 
+/// Absolute sparse-RGB MAD limit on the active (non-flat / differing) pixels.
+pub const MAX_ACTIVE_PIXEL_DIFF: f32 = 32.0;
+/// Stricter limit for active pixels when the robust path drops 20% of rows.
+pub const ROBUST_MAX_ACTIVE_PIXEL_DIFF: f32 = 24.0;
+/// Minimum active sparse samples required before enforcing the non-flat gate.
+const MIN_ACTIVE_SAMPLES: usize = 24;
+/// Per-channel delta defining a visible local edge or pixel mismatch.
+const ACTIVE_DELTA: u8 = 10;
+
 /// Absolute sparse-RGB MAD limit on the normal path.
 pub const MAX_PIXEL_DIFF: f32 = 32.0;
 /// Absolute sparse-RGB MAD limit on the robust path (stricter: rows were dropped).
@@ -358,6 +367,133 @@ fn sparse_row_scores(
         scores.push(total as f32 / samples as f32);
     }
     Some(scores)
+}
+
+/// Active-pixel MAD over overlapping rows/columns, excluding flat background
+/// matching flat background (e.g. wide white webpage margins). On real scrolls
+/// text and edges align closely; on unrelated posts with wide margins the
+/// mismatches are no longer diluted by identical `#FFFFFF` pixels.
+pub fn active_pixel_overlap_diff(
+    a: &Sparse,
+    b: &Sparse,
+    offset: i32,
+    mask: &Mask<'_>,
+    robust: bool,
+) -> f32 {
+    let Some(window) = overlap_window(a.height(), b.height(), offset) else {
+        return f32::INFINITY;
+    };
+    let (top, end) = content_overlap_bounds(
+        window.length,
+        effective_min_overlap(a.height().min(b.height())),
+    );
+    if end <= top {
+        return f32::INFINITY;
+    }
+    let pairs = active_rows(
+        a.height(),
+        b.height(),
+        window.a_start,
+        window.b_start,
+        top,
+        end,
+        mask.rows,
+    );
+    let count = a.columns().min(b.columns());
+    let kept = active_columns(count, mask.columns);
+    let all_cols: Vec<usize>;
+    let columns: &[usize] = match &kept {
+        Some(list) => list,
+        None => {
+            all_cols = (0..count).collect();
+            &all_cols
+        }
+    };
+    if columns.is_empty() {
+        return f32::INFINITY;
+    }
+
+    let mut row_stats: Vec<(f32, u64, usize)> = Vec::with_capacity(pairs.len());
+    let mut total_active = 0usize;
+    let mut total_diff = 0u64;
+    for &(ai, bi) in &pairs {
+        let (ra, rb) = (a.row(ai), b.row(bi));
+        let ap = a.row(ai.saturating_sub(1));
+        let bp = b.row(bi.saturating_sub(1));
+        let mut row_sum = 0u64;
+        let mut row_active = 0usize;
+        for (idx, &c) in columns.iter().enumerate() {
+            let base = c * 3;
+            let pa = &ra[base..base + 3];
+            let pb = &rb[base..base + 3];
+            let diff = pa[0].abs_diff(pb[0]) as u64
+                + pa[1].abs_diff(pb[1]) as u64
+                + pa[2].abs_diff(pb[2]) as u64;
+            let max_d = pa[0]
+                .abs_diff(pb[0])
+                .max(pa[1].abs_diff(pb[1]))
+                .max(pa[2].abs_diff(pb[2]));
+            let mut active = max_d > ACTIVE_DELTA;
+            if !active {
+                let left_c = if idx > 0 { columns[idx - 1] } else { c };
+                let lb = left_c * 3;
+                let a_edge = pa[0]
+                    .abs_diff(ra[lb])
+                    .max(pa[1].abs_diff(ra[lb + 1]))
+                    .max(pa[2].abs_diff(ra[lb + 2]))
+                    .max(pa[0].abs_diff(ap[base]))
+                    .max(pa[1].abs_diff(ap[base + 1]))
+                    .max(pa[2].abs_diff(ap[base + 2]));
+                let b_edge = pb[0]
+                    .abs_diff(rb[lb])
+                    .max(pb[1].abs_diff(rb[lb + 1]))
+                    .max(pb[2].abs_diff(rb[lb + 2]))
+                    .max(pb[0].abs_diff(bp[base]))
+                    .max(pb[1].abs_diff(bp[base + 1]))
+                    .max(pb[2].abs_diff(bp[base + 2]));
+                active = a_edge > ACTIVE_DELTA || b_edge > ACTIVE_DELTA;
+            }
+            if active {
+                row_sum += diff;
+                row_active += 1;
+            }
+        }
+        if row_active > 0 {
+            total_active += row_active;
+            total_diff += row_sum;
+            row_stats.push((
+                row_sum as f32 / (row_active * 3) as f32,
+                row_sum,
+                row_active,
+            ));
+        }
+    }
+    if total_active < MIN_ACTIVE_SAMPLES || row_stats.is_empty() {
+        // Not enough edge/differing samples to tighten beyond ordinary MAD.
+        return 0.0;
+    }
+    if robust {
+        // Drop the worst 20% of rows (absorbs a compact spinner/caret), then
+        // pool by active sample count so a text-heavy mismatch row is not
+        // drowned out by sparse matching screenshot borders.
+        let keep = ((row_stats.len() * 4) / 5).max(1);
+        if keep < row_stats.len() {
+            row_stats.select_nth_unstable_by(keep - 1, |x, y| x.0.total_cmp(&y.0));
+        }
+        let mut kept_diff = 0u64;
+        let mut kept_active = 0usize;
+        for &(_, rd, ra) in &row_stats[..keep] {
+            kept_diff += rd;
+            kept_active += ra;
+        }
+        if kept_active == 0 {
+            0.0
+        } else {
+            kept_diff as f32 / (kept_active * 3) as f32
+        }
+    } else {
+        total_diff as f32 / (total_active * 3) as f32
+    }
 }
 
 /// Fraction of sparse pixels that changed perceptibly at zero offset.

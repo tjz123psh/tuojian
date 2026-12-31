@@ -31,11 +31,12 @@ warn()  { printf '\033[1;33m!\033[0m %s\n' "$*"; }
 die()   { printf '\033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --- 0. Arch packages -----------------------------------------------------
-# Build-time: rust, pkgconf and the GTK development files.  Runtime: the
-# external tools tuojian shells out to.  tesseract is used as a subprocess
+# Build-time: rust, pkgconf and the GLib/Wayland/Vulkan libraries.  Runtime:
+# the external tools tuojian shells out to.  tesseract is used as a subprocess
 # rather than linked, so no leptonica development package is needed.
 REQUIRED_PACKAGES=(
-    rust pkgconf python gtk4 gtk4-layer-shell xdg-desktop-portal
+    rust pkgconf python glib2 wayland libxkbcommon libxkbcommon-x11
+    fontconfig freetype2 vulkan-icd-loader xdg-desktop-portal
     grim wl-clipboard libnotify
     tesseract tesseract-data-chi_sim tesseract-data-eng
 )

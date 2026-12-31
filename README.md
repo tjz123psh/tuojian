@@ -22,7 +22,7 @@
 ## 系统要求
 
 - 当前发行目标：Arch Linux x86_64、Wayland（单输出主流程已实机验收于 niri 1920×1080 `scale=1`；多输出、混合缩放与 HDR 尚未复测）。
-- 图形与桌面运行库：`wayland`、`libxkbcommon`、`libxkbcommon-x11`、`fontconfig`、`freetype2`、`vulkan-icd-loader`，以及 `tuojian-ui` 伴生进程（`shortcuts-service` / `recover-*`）使用的 `gtk4`（不再需要 `gtk4-layer-shell`）。
+- 图形与桌面运行库：`glib2`（`tuojian-ui` 伴生进程使用 `gio` / `glib`，已完全移除 `gtk4` / `gtk4-layer-shell` 依赖）、`wayland`、`libxkbcommon`、`libxkbcommon-x11`、`fontconfig`、`freetype2`、`vulkan-icd-loader`。
 - 外部工具：`wl-clipboard`、`libnotify`、`grim`（wlroots 会话）与 Tesseract（含 `eng` / `chi_sim` 语言包）。
 - 普通用户无需 Rust 工具链，无需在本机编译。API OCR 与翻译需要自行配置兼容服务；本地 OCR 不需要外部服务。
 

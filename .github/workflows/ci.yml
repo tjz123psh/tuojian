@@ -28,7 +28,7 @@ jobs:
           python-gobject
           nodejs
           dbus
-          gtk4
+          glib2
           wayland
           libxkbcommon
           libxkbcommon-x11
