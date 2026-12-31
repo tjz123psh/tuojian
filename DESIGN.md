@@ -5,50 +5,52 @@
 
 对应 `ARCHITECTURE.md` §3 与 §8.1。
 
-## 1. 进程模型
+## 1. 进程模型（0.4.0）
 
-四个可执行文件，边界按「谁付启动开销」划分，而不是按功能划分。
+五个可执行文件，边界按「启动开销与职责隔离」划分。
 
-| 二进制 | 链接 GTK | 角色 |
+| 二进制 | UI 框架 | 角色 |
 | --- | --- | --- |
-| `vellumctl` | 否 | 快捷键唯一入口。手工解析 argv，只认 `region`/`long`/`pin-last`，发一条 JSON 到 socket 就退出 |
-| `vellum` | 否 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray` |
-| `vellum-ui` | 是 | 唯一的 GTK 进程：选区 overlay、标注、长截图面板、钉图窗口、OCR/翻译结果窗、设置面板 |
-| `vellum-tray` | 否 | 托盘。只走 D-Bus（SNI + `com.canonical.dbusmenu`） |
+| `vellumctl` | 无 | 快捷键唯一入口。手工解析 argv，只认 `region`/`long`/`pin-last`，发一条 JSON 到 socket 就退出 |
+| `vellum` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release` |
+| `vellum-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、平滑缩放钉图、「展卷」查看器、OCR/翻译结果窗、设置工作台 |
+| `vellum-tray` | 无（`ksni`） | 托盘图标与 DBusMenu（由桌面壳按系统主题渲染） |
+| `vellum-ui` | 仅 `gtk4::gio`/`glib` | 精简伴生进程（约 `802 KB`，旧 GTK 界面已于 `0.4.0` 移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `vellum-gpui preview-file`） |
 
-**为什么不做成一个二进制**：GTK 的动态链接与初始化在本机实测占端到端延迟的约三分之二（`PERFORMANCE.md` §3）。快捷键路径每次按键都要付这笔账，而它 99% 的情况下只是把一条 20 字节的 JSON 递给已经在跑的守护进程。`vellumctl` 不链接 GTK、不链接 clap、不链接 regex。
+**为什么不做成一个二进制**：快捷键客户端 `vellumctl` 不链接 GPUI/Vulkan/GTK/clap/regex，仅数毫秒即可把 JSON 投递给常驻守护进程。
 
-**交接用 `execv` 而不是 `spawn`**：守护进程记录它启动的子进程 pid，并向该 pid 发 `SIGUSR1` 结束长截图。若 `vellum` 用 spawn 再退出，pid 就断了。`execv` 原地替换镜像，pid 跨交接存活。
+**交接用 `execv` 而不是 `spawn`**：守护进程记录它启动的子进程 pid，并向该 pid 发 `SIGUSR1` 结束长截图。`execv` 原地替换镜像，pid 跨交接存活。
 
-**守护进程住在 `vellum` 里**（`vellum daemon`），不是第五个二进制：`client::spawn_daemon()` 直接 re-exec `current_exe()`，只有一条路径要保持同步。
+**守护进程住在 `vellum` 里**（`vellum daemon`）：`client::spawn_daemon()` 直接 re-exec `current_exe()`，只有一条路径要保持同步。
 
-**动作生命周期单点串行化**：完成、启动与 shutdown 共用一把 lifecycle mutex。子进程退出时必须依次更新事件、恢复长截图光标、记录日志并按需通知；不能由 `snapshot()` 只清除 busy 标志。shutdown 先关闭接单，再恢复长截图光标、杀死当前动作并做有界回收；极慢退出会移交后台 reaper，避免关停无限等待。通知、托盘直启和无 systemd 回退启动的进程同样交给后台 reaper，长驻父进程不丢弃 `Child`。
+**动作生命周期单点串行化**：完成、启动与 shutdown 共用一把 lifecycle mutex。子进程退出时必须依次更新事件、恢复长截图光标、记录日志并按需通知。
 
 ### 命名空间隔离
 
-vellum 使用独立且稳定的命名空间：socket/lock 在 `$XDG_RUNTIME_DIR/vellum/`（可用 `VELLUM_RUNTIME_DIR` 覆盖）、unit 名 `vellum.service`/`vellum-tray.service`、配置 `~/.config/vellum/config.toml`。它不复用旧 Python `pngshot` 的运行期路径，避免升级或迁移时发生 socket 与服务冲突；`paths.rs` 有断言防止未来误合并。
+vellum 使用独立且稳定的命名空间：socket/lock 在 `$XDG_RUNTIME_DIR/vellum/`（可用 `VELLUM_RUNTIME_DIR` 覆盖）、unit 名 `vellum.service`/`vellum-tray.service`/`vellum-shortcuts.service`、配置 `~/.config/vellum/config.toml`。它不复用旧 Python `pngshot` 的运行期路径。
 
-`~/.config/pngshot/config.toml` 作为**只读**回退（用户已有配置可直接生效），vellum 永不写入它。
+`~/.config/pngshot/config.toml` 作为**只读**回退，vellum 永不写入它。
 
 ## 2. crate 划分
 
-7 个 workspace 成员。切分依据是「能不能在没有图形会话的情况下测试」。
+8 个 workspace 成员。切分依据是「能不能在没有图形会话的情况下测试」。
 
 ```
-vellum-core    无依赖的地基：Rgb8、Rect、config、paths、grim 封装、剪贴板、通知、带超时的子进程、合成器抽象
-vellum-stitch  长截图算法。纯计算，无 IO 无 GTK，可在 CI 里跑合成回归
-vellum-text    OCR + 翻译。纯计算 + HTTP/子进程，无 GTK（结果窗在 worker 线程调它）
-vellum-ipc     协议 + 客户端 + 守护进程。无 GTK
-vellum-cli     `vellum` / `vellumctl` 两个 bin + doctor + 快捷键管理（niri KDL / KDE portal）
-vellum-ui      唯一链接 GTK 的 crate
+vellum-core    无 UI 地基：Rgb8、Rect、config、paths、grim 封装、剪贴板、通知、带超时的子进程、WM 能力抽象（platform.rs / compositor/）
+vellum-stitch  长截图算法。纯计算，无 IO 无 UI，可在 CI 里跑合成回归
+vellum-text    OCR + 翻译。纯计算 + HTTP/子进程，无 UI
+vellum-ipc     协议 + 客户端 + 守护进程。无 UI
+vellum-cli     `vellum` / `vellumctl` 两个 bin + doctor + 快捷键管理 + 版本发布管理器
+vellum-gpui    GPUI「古籍笺纸 · 乌丝栏」前端 + tiny-skia/cosmic-text 标注渲染 + 通用摄录控制笺
+vellum-ui      精简伴生宿主（仅 portal_shortcuts / handoff，无 GTK 窗口）
 vellum-tray    托盘，只依赖 core + ipc + ksni
 ```
 
-`vellum-stitch` 与 `vellum-text` 不依赖 `vellum-ipc` 或任何 UI 代码，所以 300 余项 Rust 测试里绝大多数不需要 Wayland 会话；只有 2 项真机 smoke 默认忽略并明确要求 Wayland 合成器。
+`vellum-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
 
-合成器抽象（`vellum-core/src/compositor/`）放在 core 而不是 GTK 二进制里，因为 `doctor` 也要报告检测到的合成器 —— 一份实现不会漂移，两份会。
+> 下文 §3 起保留 `0.3.x` GTK4/Cairo 实现期的技术笔记供历史追溯；涉及前端 UI 与 `vellum-ui` 的当前实现以本节及 `crates/vellum-gpui/` 为准。
 
-## 3. 技术选型
+## 3. 历史技术选型笔记（0.3.x）
 
 每项都记了备选与放弃理由，避免后人重新走一遍。
 

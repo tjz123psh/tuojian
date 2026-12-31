@@ -22,7 +22,6 @@ curl -fsSL https://github.com/tjz123psh/-Screenshot-Tool/releases/latest/downloa
 ```sh
 cargo fmt --check
 PYTHONDONTWRITEBYTECODE=1 python3 tests/package-release.py
-PYTHONDONTWRITEBYTECODE=1 python3 tests/kde-pin-regression.py
 node tests/kde-pin-script-test.js
 PYTHONDONTWRITEBYTECODE=1 python3 tests/kde-user-workflow.py
 bash tests/install-release-deps.sh
@@ -30,9 +29,9 @@ bash -n install.sh install-remote.sh install-release.sh
 git diff --check
 ```
 
-Rust 工具链未安装时，不必为了本地格式检查安装它，交给 CI 即可。图形测试按测试说明显式运行，不把默认忽略的用例说成已经验收。完整基准与真机限制见 [性能记录](../PERFORMANCE.md)；旧记录中的通过数量不是当前测试总数。
+Rust 工具链未安装时，不必为了本地格式检查安装它，交给 CI 即可。完整历史基准见 [性能记录](../PERFORMANCE.md)。
 
-源码契约检查和 JavaScript 模板夹具不等于 GTK/KWin 真机验收。CI/release 另外以本次构建的 `vellum-ui` / `vellumctl` 在私有 D-Bus 上执行 portal v1/v2 分发及 `portal-shortcuts-lifecycle.py`；不得用旧安装版通过的结果冒充新源码验收。该生命周期测试会模拟版本切换，不修改真实服务、偏好或桌面授权。
+`vellum-ui` 自 `0.4.0` 起已精简为仅承载 `shortcuts-service`、`shortcuts-control` 与 `recover-*` 的伴生进程（旧 GTK4 界面已移除，所有交互窗口由 `vellum-gpui` 提供）。CI/release 仍以本次构建的 5 个二进制在私有 D-Bus 上执行 `portal-shortcuts.py` v1/v2 与 `portal-shortcuts-lifecycle.py`。
 
 ## 脚本与目录职责
 
@@ -80,7 +79,7 @@ VELLUM_ADOPT_LEGACY=1 ./install.sh
 VELLUM_SKIP_PACKAGES=1 VELLUM_SKIP_CLEANUP=1 ./install.sh
 ```
 
-源码入口保留构建缓存，先校验四个程序构建身份，再委托同一版本管理器。依赖检查失败会在构建和安装前停止；提权取消不重试。安装器不再写入任何合成器快捷键，传统绑定必须另行明确操作。
+源码入口保留构建缓存，先校验全部五个程序构建身份，再委托同一版本管理器。依赖检查失败会在构建和安装前停止；提权取消不重试。安装器不再写入任何合成器快捷键，传统绑定必须另行明确操作。
 
 远程源码通道现在要求完整固定提交，不再默认下载移动的main分支：
 

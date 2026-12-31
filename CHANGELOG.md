@@ -2,6 +2,26 @@
 
 All notable changes to vellum are documented here. The Rust rewrite starts a new version series rather than continuing the retired Python implementation's releases.
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- New GPUI frontend (`crates/vellum-gpui`, `gpui =0.3.0` / `gpui-kit =1.2.0`) featuring the single **「古籍笺纸 · 乌丝栏」** Xuan Paper design language (procedural bamboo-laid paper texture, double-rule ink borders, cinnabar seals, zero frosted glass).
+- Native `zwlr_layer_shell_v1` `Overlay` region capture (with fullscreen fallback), parallel `grim` startup prefetch, and capability-based platform abstractions in `vellum-core::platform` (`WindowControl`, `CaptureBackend`, `ShortcutProvider`).
+- Pure Rust annotation engine (`tiny-skia =0.12.0` + `cosmic-text =0.19.0`) shared by preview and export, with exact-pixel `Opaque` redaction, base-only `Mosaic`/`Blur`, sliding-window `O(W×H)` box blur, incremental `committed_pixmap`, `window.drop_image` atlas cleanup, and GPU `canvas`/`div` live draft previews.
+- 7-category grouped annotation toolbar (`选区 / 笔迹 / 线条 / 形状 / 标记 / 脱敏 / 取色`) with remembered sub-tools and `1`–`7` repeat-to-cycle shortcuts.
+- Click-through 4px outer long-shot border strips (`vellum-longshot-highlight`) and non-overlapping Xuan Paper control capsule (`vellum-longshot-panel`) with collapsible live tail preview and shared `CaptureMode::Video` capsule skeleton for future recording.
+- Automatic active integrated Vulkan ICD selection when an NVIDIA dGPU is `suspended` and no explicit `VK_*` env override is set, cutting idle-to-overlay latency on hybrid laptops from ~1.96s to ~64–85ms.
+- Five-binary release integration (`vellum`, `vellumctl`, `vellum-gpui`, `vellum-tray`, `vellum-ui`) across `release_paths`, `release_services`, `package_release.py`, `install-release.sh`, CI, and release workflows.
+
+### Changed
+- Default all interactive commands (`panel`, `region`, `long`, `pin-last`, `pin-file`, `preview`, `text-file`, `debug-capture`) unconditionally to `vellum-gpui`.
+- Pin windows bypass `Root`/`WindowBorder` shadow padding and smoothly ease window size on plain scroll wheel (`125Hz` exponential smoothing, `0` resets to `100%`).
+- Long-shot completion always opens the `展卷` preview window so results and warnings remain immediately accessible.
+- Fixed short-drag arrow panic (`(width * 4.2).clamp(12.0, len * 0.65)` when `len < 18.46px`).
+
+### Removed
+- Removed 44 legacy GTK UI files from `crates/vellum-ui/src/`, `tests/kde-pin-regression.py`, the `VELLUM_UI_BACKEND=gtk` override, runtime `--demo` flags, and 9 unused workspace dependencies (`cairo`, `gdk4`, `gtk4-layer-shell`, `memmap2`, `pango`, `pangocairo`, `wayland-client`, `wayland-protocols`, `wayland-protocols-wlr`). `vellum-ui` is retained solely as a slim (`~802 KB`) companion binary for `shortcuts-service`, `shortcuts-control`, and `recover-*`.
+
 ## [0.3.8] - 2026-11-14
 
 - Open pins without compositor title bars while retaining drag, zoom, context-menu and keyboard-close controls. KDE window operations retain an exact PID/title target instead of selecting whichever sibling window is currently on top; absent or ambiguous targets are left untouched.
