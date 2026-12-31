@@ -29,7 +29,7 @@ pub fn floating_options(
         kind: WindowKind::Floating,
         is_resizable,
         window_min_size: if is_resizable {
-            Some(size(px(280.), px(200.)))
+            Some(size(px(width.min(160) as f32), px(height.min(100) as f32)))
         } else {
             Some(size(px(width as f32), px(height as f32)))
         },
@@ -69,10 +69,11 @@ pub fn finish_open<T: 'static>(
     }
 }
 
-/// 异步请求当前会话的窗口控制适配器悬浮并定位自身窗口。
+/// 异步快速请求当前会话的窗口控制适配器悬浮并定位自身窗口。
 pub fn float_self_soon(app_id: String, title: String, width: u32, height: u32) {
     std::thread::spawn(move || {
-        for _ in 0..20 {
+        // niri 原生 Unix socket 单次查询约 0.07ms；高频轮询可大幅压缩平铺转浮动的闪烁窗口。
+        for _ in 0..100 {
             if vellum_core::platform::float_and_size_own_window(
                 &app_id,
                 &title,
@@ -81,7 +82,7 @@ pub fn float_self_soon(app_id: String, title: String, width: u32, height: u32) {
             ) {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(4));
         }
     });
 }

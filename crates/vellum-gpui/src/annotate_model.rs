@@ -33,7 +33,68 @@ pub enum Tool {
     Eyedropper,
 }
 
+/// 标注工具七大类别组（主栏收束为类别，次栏展开子工具）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolGroup {
+    Select = 0,
+    Brush = 1,
+    Line = 2,
+    Shape = 3,
+    Mark = 4,
+    Redact = 5,
+    Pick = 6,
+}
+
+impl ToolGroup {
+    pub const ALL: [Self; 7] = [
+        Self::Select,
+        Self::Brush,
+        Self::Line,
+        Self::Shape,
+        Self::Mark,
+        Self::Redact,
+        Self::Pick,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Select => "选区",
+            Self::Brush => "笔迹",
+            Self::Line => "线条",
+            Self::Shape => "形状",
+            Self::Mark => "标记",
+            Self::Redact => "脱敏",
+            Self::Pick => "取色",
+        }
+    }
+
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            Self::Select => &[Tool::Select],
+            Self::Brush => &[Tool::Pen, Tool::Highlighter],
+            Self::Line => &[Tool::Line, Tool::Arrow],
+            Self::Shape => &[Tool::Rect, Tool::Ellipse],
+            Self::Mark => &[Tool::Step, Tool::Text],
+            Self::Redact => &[Tool::Opaque, Tool::Mosaic, Tool::Blur],
+            Self::Pick => &[Tool::Eyedropper],
+        }
+    }
+
+    pub fn default_tool(self) -> Tool {
+        match self {
+            Self::Select => Tool::Select,
+            Self::Brush => Tool::Pen,
+            Self::Line => Tool::Arrow,
+            Self::Shape => Tool::Rect,
+            Self::Mark => Tool::Step,
+            Self::Redact => Tool::Mosaic,
+            Self::Pick => Tool::Eyedropper,
+        }
+    }
+}
+
 impl Tool {
+    #[cfg(test)]
     pub const ALL: [Self; 13] = [
         Self::Select,
         Self::Pen,
@@ -49,6 +110,18 @@ impl Tool {
         Self::Blur,
         Self::Eyedropper,
     ];
+
+    pub fn group(self) -> ToolGroup {
+        match self {
+            Self::Select => ToolGroup::Select,
+            Self::Pen | Self::Highlighter => ToolGroup::Brush,
+            Self::Line | Self::Arrow => ToolGroup::Line,
+            Self::Rect | Self::Ellipse => ToolGroup::Shape,
+            Self::Step | Self::Text => ToolGroup::Mark,
+            Self::Opaque | Self::Mosaic | Self::Blur => ToolGroup::Redact,
+            Self::Eyedropper => ToolGroup::Pick,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -289,4 +362,27 @@ pub fn snap_angle(start: (f32, f32), end: (f32, f32)) -> (f32, f32) {
     let step = std::f32::consts::FRAC_PI_4;
     let angle = (dy.atan2(dx) / step).round() * step;
     (start.0 + len * angle.cos(), start.1 + len * angle.sin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tool, ToolGroup};
+
+    #[test]
+    fn tool_groups_partition_all_tools_without_gaps_or_duplicates() {
+        let mut seen = Vec::new();
+        for group in ToolGroup::ALL {
+            assert!(!group.tools().is_empty());
+            assert!(group.tools().contains(&group.default_tool()));
+            for &tool in group.tools() {
+                assert_eq!(tool.group(), group);
+                assert!(!seen.contains(&tool), "duplicate tool: {tool:?}");
+                seen.push(tool);
+            }
+        }
+        assert_eq!(seen.len(), Tool::ALL.len());
+        for tool in Tool::ALL {
+            assert!(seen.contains(&tool), "missing tool: {tool:?}");
+        }
+    }
 }

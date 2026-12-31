@@ -33,8 +33,6 @@ enum LaunchMode {
     },
     Longshot {
         select: Option<Rect>,
-        demo: Option<String>,
-        expanded: bool,
         output: OutputFlags,
     },
     Preview(Option<PathBuf>),
@@ -109,25 +107,16 @@ fn parse_args() -> LaunchMode {
         }
         "longshot" => {
             let mut select = None;
-            let mut demo = None;
-            let mut expanded = false;
             let mut output = OutputFlags::default();
             while let Some(flag) = args.next() {
                 match flag.as_str() {
                     "--select" => select = args.next().and_then(|s| parse_rect(&s)),
-                    "--demo" => demo = Some(args.next().unwrap_or_else(|| "recording".into())),
-                    "--expanded" => expanded = true,
                     "--no-save" => output.no_save = true,
                     "--no-copy" => output.no_copy = true,
                     _ => {}
                 }
             }
-            LaunchMode::Longshot {
-                select,
-                demo,
-                expanded,
-                output,
-            }
+            LaunchMode::Longshot { select, output }
         }
         "preview" | "preview-file" => LaunchMode::Preview(args.next().map(PathBuf::from)),
         "result" => {
@@ -214,6 +203,66 @@ fn run_debug_capture(output: OutputFlags) -> i32 {
     0
 }
 
+/// 根据显卡运行时电源状态挑选活跃非休眠 ICD，避免双显卡下 `wgpu` 枚举唤醒 D3cold 独显（~1.9s）。
+fn pick_active_icd_path<'a>(
+    gpus: &[(&str, &str)],
+    available_icds: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let has_suspended_nvidia = gpus
+        .iter()
+        .any(|(vendor, status)| *vendor == "0x10de" && *status == "suspended");
+    if !has_suspended_nvidia {
+        return None;
+    }
+    for (vendor, status) in gpus {
+        if *status != "active" {
+            continue;
+        }
+        let candidate = match *vendor {
+            "0x1002" => "/usr/share/vulkan/icd.d/radeon_icd.json",
+            "0x8086" => "/usr/share/vulkan/icd.d/intel_icd.json",
+            _ => continue,
+        };
+        if available_icds(candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn prefer_active_vulkan_icd() {
+    if std::env::var_os("VK_DRIVER_FILES").is_some()
+        || std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_some()
+        || std::env::var_os("VK_ICD_FILENAMES").is_some()
+    {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return;
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        let Ok(vendor) = std::fs::read_to_string(dev.join("vendor")) else {
+            continue;
+        };
+        let Ok(status) = std::fs::read_to_string(dev.join("power/runtime_status")) else {
+            continue;
+        };
+        gpus.push((vendor.trim().to_string(), status.trim().to_string()));
+    }
+    let borrowed: Vec<(&str, &str)> = gpus.iter().map(|(v, s)| (v.as_str(), s.as_str())).collect();
+    if let Some(icd) = pick_active_icd_path(&borrowed, |p| std::path::Path::new(p).exists()) {
+        // SAFETY: 此时为单线程启动阶段，尚未启动 GPU/Wayland 或任何后台线程。
+        unsafe { std::env::set_var("VK_DRIVER_FILES", icd) };
+    }
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info-json")) {
         if std::env::args_os().count() != 2 {
@@ -224,11 +273,33 @@ fn main() {
     }
     runtime::recover_environment();
     runtime::install_sigusr1_handler();
+    prefer_active_vulkan_icd();
 
     let mode = parse_args();
     if let LaunchMode::DebugCapture(output) = mode {
         std::process::exit(run_debug_capture(output));
     }
+
+    // 在 GPUI/Vulkan 初始化前并行抓取屏幕底图，避免串行等待 grim 完成。
+    let prefetched_frame = match &mode {
+        LaunchMode::Region { image: None, .. }
+        | LaunchMode::Long {
+            image: None,
+            select: None,
+            ..
+        }
+        | LaunchMode::Longshot { select: None, .. } => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res = platform::active_capture_backend()
+                    .capture_full()
+                    .map_err(|err| err.to_string());
+                let _ = tx.send(res);
+            });
+            Some(rx)
+        }
+        _ => None,
+    };
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -243,28 +314,28 @@ fn main() {
                     select,
                     tool,
                     output,
-                } => region::open_region(image, select, tool, false, output, cx),
+                } => match prefetched_frame {
+                    Some(rx) => region::open_region_prefetched(rx, select, tool, false, output, cx),
+                    None => region::open_region(image, select, tool, false, output, cx),
+                },
                 LaunchMode::Long {
                     image,
                     select,
                     output,
                 } => {
                     if let Some(rect) = select {
-                        longshot::open_longshot(rect, output, None, cx);
+                        longshot::open_longshot(rect, None, output, None, cx);
+                    } else if let Some(rx) = prefetched_frame {
+                        region::open_region_prefetched(rx, None, None, true, output, cx);
                     } else {
                         region::open_region(image, None, None, true, output, cx);
                     }
                 }
-                LaunchMode::Longshot {
-                    select,
-                    demo,
-                    expanded,
-                    output,
-                } => {
-                    if let Some(mode) = demo {
-                        longshot::open_longshot_demo(&mode, expanded, cx);
-                    } else if let Some(rect) = select {
-                        longshot::open_longshot(rect, output, None, cx);
+                LaunchMode::Longshot { select, output } => {
+                    if let Some(rect) = select {
+                        longshot::open_longshot(rect, None, output, None, cx);
+                    } else if let Some(rx) = prefetched_frame {
+                        region::open_region_prefetched(rx, None, None, true, output, cx);
                     } else {
                         region::open_region(None, None, None, true, output, cx);
                     }
@@ -304,4 +375,30 @@ fn main() {
         });
 
     std::process::exit(runtime::exit_code());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_active_icd_path;
+
+    #[test]
+    fn picks_active_igpu_only_when_nvidia_is_suspended() {
+        let hybrid = [("0x10de", "suspended"), ("0x1002", "active")];
+        assert_eq!(
+            pick_active_icd_path(&hybrid, |p| p.ends_with("radeon_icd.json")),
+            Some("/usr/share/vulkan/icd.d/radeon_icd.json")
+        );
+
+        let intel_hybrid = [("0x10de", "suspended"), ("0x8086", "active")];
+        assert_eq!(
+            pick_active_icd_path(&intel_hybrid, |p| p.ends_with("intel_icd.json")),
+            Some("/usr/share/vulkan/icd.d/intel_icd.json")
+        );
+
+        let awake = [("0x10de", "active"), ("0x1002", "active")];
+        assert_eq!(pick_active_icd_path(&awake, |_| true), None);
+
+        let single = [("0x1002", "active")];
+        assert_eq!(pick_active_icd_path(&single, |_| true), None);
+    }
 }

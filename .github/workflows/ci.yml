@@ -29,15 +29,12 @@ jobs:
           nodejs
           dbus
           gtk4
-          gtk4-layer-shell
           wayland
           libxkbcommon
           libxkbcommon-x11
           fontconfig
           freetype2
           vulkan-icd-loader
-          xorg-server-xvfb
-          xorg-xauth
 
       - name: Check out source
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
@@ -60,17 +57,6 @@ jobs:
       - name: Run tests
         run: cargo test --locked --workspace
 
-      - name: Test result first paint and overlay disposal on GTK
-        env:
-          GDK_BACKEND: x11
-          GSK_RENDERER: cairo
-          VELLUM_REQUIRE_GTK_TESTS: "1"
-        run: |
-          xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui first_frame_work_runs_once_after_paint_not_during_present -- --test-threads=1
-          xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui closing_overlay_releases_full_screen_and_input_method_while_result_stays_alive -- --test-threads=1
-          xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui native_ocr_compact_layout_coalesces_edits_and_closes_without_workspace -- --ignored --test-threads=1
-          xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui externally_opened_image_reports_a_real_window_not_a_started_process -- --test-threads=1
-
       - name: Build integration test binaries
         run: cargo build --locked --workspace
 
@@ -83,7 +69,6 @@ jobs:
 
       - name: Test KDE window targeting and user workflow wiring
         run: |
-          python3 tests/kde-pin-regression.py
           node tests/kde-pin-script-test.js
           python3 tests/kde-user-workflow.py
 

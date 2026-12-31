@@ -157,15 +157,6 @@ fn apply_rounded_corner_alpha(buf: &mut [u8], w: usize, h: usize, corner_r: f32)
 
 /// 将 `vellum_core::Rgb8` 转换为 GPUI 使用的 BGRA `RenderImage`。
 pub fn rgb8_to_render_image(src: &Rgb8) -> Arc<RenderImage> {
-    rgb8_to_render_image_opt_round(src, 0.0)
-}
-
-/// 仅供显示层圆角展示（如钉图贴合 WindowBorder 圆角）；不修改用于导出/OCR 的原始 `Rgb8`。
-pub fn rgb8_to_render_image_rounded(src: &Rgb8, corner_r: f32) -> Arc<RenderImage> {
-    rgb8_to_render_image_opt_round(src, corner_r)
-}
-
-fn rgb8_to_render_image_opt_round(src: &Rgb8, corner_r: f32) -> Arc<RenderImage> {
     let w = src.width as u32;
     let h = src.height as u32;
     let mut img = RgbaImage::new(w, h);
@@ -183,10 +174,6 @@ fn rgb8_to_render_image_opt_round(src: &Rgb8, corner_r: f32) -> Arc<RenderImage>
             drow[di + 2] = srow[si];
             drow[di + 3] = 255;
         }
-    }
-
-    if corner_r > 0.0 {
-        apply_rounded_corner_alpha(dst, src.width, src.height, corner_r);
     }
 
     Arc::new(RenderImage::new(vec![Frame::new(img)]))

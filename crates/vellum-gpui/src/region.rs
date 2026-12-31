@@ -7,9 +7,12 @@
 //!   椭圆（实心）、序号印章、中文文字（接 fcitx5）、实色遮挡、马赛克、模糊、取色器。
 
 use crate::annotate_model::{
-    Annotation, AnnotationStyle, History, PALETTE, Tool, format_hex, snap_angle,
+    Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, format_hex, hex_rgb, snap_angle,
 };
-use crate::annotate_render::{render_crop_to_rgb8, render_to_gpui};
+use crate::annotate_render::{
+    draw_annotation_onto, pixmap_from_base, pixmap_to_gpui, render_crop_to_rgb8,
+    render_effect_patch, render_pixmap,
+};
 use crate::theme::{
     CINNABAR, CINNABAR_HOVER, CINNABAR_LACQUER, FONT_MONO, FONT_SERIF, INK_MUTED, INK_PRIMARY,
     INK_RULE_LIGHT, INK_SECONDARY, INK_WOODBLOCK, JADE, JADE_WASH, PAPER_HIGHLIGHT, PAPER_SLIP,
@@ -17,10 +20,11 @@ use crate::theme::{
 };
 use crate::window_chrome::unique_window_id;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use vellum_core::geom::{HANDLE_ORDER, Handle};
 use vellum_core::{Rect, Rgb8, io, platform, prefs};
 
@@ -35,6 +39,95 @@ enum DragMode {
     MovingSel { start: (f32, f32), orig: Rect },
     ResizingSel { handle: Handle, orig: Rect },
     Drawing { start: (f32, f32) },
+}
+
+fn open_region_window_with_fallback(
+    base: Arc<Rgb8>,
+    initial_selection: Option<Rect>,
+    initial_tool: Option<Tool>,
+    long_shot_pick: bool,
+    output: crate::runtime::OutputFlags,
+    cx: &mut App,
+) {
+    let w = base.width as f32;
+    let h = base.height as f32;
+    let app_id = unique_window_id("region");
+    // 优先使用原生 zwlr_layer_shell_v1 的 Overlay 层：零平铺闪烁、零顶栏与窗口动画。
+    // 按协议四边锚定并传 (0, 0) 由合成器直接铺满当前输出；不支持的合成器自动回退全屏窗口。
+    let layer_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(0.), px(0.)),
+        ))),
+        titlebar: None,
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "vellum-overlay".to_string(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            exclusive_zone: Some(px(-1.)),
+            exclusive_edge: None,
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+        }),
+        is_resizable: false,
+        window_decorations: Some(WindowDecorations::Server),
+        app_id: Some(app_id.clone()),
+        window_background: WindowBackgroundAppearance::Opaque,
+        focus: true,
+        ..Default::default()
+    };
+
+    let base_for_layer = Arc::clone(&base);
+    // 直接使用 cx.open_window，绕过 gpui_component::Root 的 WindowBorder
+    // （LayerShell 无 xdg_toplevel decoration，gpui_platform_linux 会将其视为 Client 并套上 20px 阴影内缩与 24px 圆角）。
+    let task = cx.open_window(layer_options, move |window, cx| {
+        cx.new(|cx| {
+            RegionView::new(
+                base_for_layer,
+                initial_selection,
+                initial_tool,
+                long_shot_pick,
+                output,
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.spawn(async move |cx| {
+        if task.await.is_ok() {
+            return;
+        }
+        let fallback_bounds = Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)));
+        let fallback_options = WindowOptions {
+            window_bounds: Some(WindowBounds::Fullscreen(fallback_bounds)),
+            titlebar: None,
+            kind: WindowKind::Normal,
+            is_resizable: false,
+            window_decorations: Some(WindowDecorations::Server),
+            app_id: Some(app_id),
+            window_background: WindowBackgroundAppearance::Opaque,
+            focus: true,
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            cx.open_window(fallback_options, move |window, cx| {
+                cx.new(|cx| {
+                    RegionView::new(
+                        base,
+                        initial_selection,
+                        initial_tool,
+                        long_shot_pick,
+                        output,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .detach();
+        });
+    })
+    .detach();
 }
 
 pub fn open_region(
@@ -65,47 +158,59 @@ pub fn open_region(
             }
         },
     };
+    open_region_window_with_fallback(
+        Arc::new(base),
+        initial_selection,
+        initial_tool,
+        long_shot_pick,
+        output,
+        cx,
+    );
+}
 
-    let w = base.width as f32;
-    let h = base.height as f32;
-    let app_id = unique_window_id("region");
-    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)));
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Fullscreen(bounds)),
-        titlebar: None,
-        kind: WindowKind::Normal,
-        is_resizable: false,
-        window_decorations: Some(WindowDecorations::Server),
-        app_id: Some(app_id),
-        window_background: WindowBackgroundAppearance::Opaque,
-        focus: true,
-        ..Default::default()
-    };
-
-    let base = Arc::new(base);
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
-            RegionView::new(
-                base,
+pub fn open_region_prefetched(
+    rx: mpsc::Receiver<Result<Rgb8, String>>,
+    initial_selection: Option<Rect>,
+    initial_tool: Option<Tool>,
+    long_shot_pick: bool,
+    output: crate::runtime::OutputFlags,
+    cx: &mut App,
+) {
+    match rx.recv() {
+        Ok(Ok(rgb)) => {
+            open_region_window_with_fallback(
+                Arc::new(rgb),
                 initial_selection,
                 initial_tool,
                 long_shot_pick,
                 output,
-                window,
                 cx,
-            )
-        })
-    })
-    .detach();
+            );
+        }
+        Ok(Err(err)) => {
+            io::notify("Vellum 截图失败", &err, "normal");
+            crate::runtime::set_exit_cancelled();
+            cx.quit();
+        }
+        Err(_) => {
+            io::notify("Vellum 截图失败", "预抓取线程异常退出", "normal");
+            crate::runtime::set_exit_cancelled();
+            cx.quit();
+        }
+    }
 }
 
 struct RegionView {
     base: Arc<Rgb8>,
+    committed_pixmap: tiny_skia::Pixmap,
     rendered_tex: Arc<RenderImage>,
+    draft_patch: Option<(Rect, Arc<RenderImage>)>,
+    stale_images: Vec<Arc<RenderImage>>,
     selection: Option<Rect>,
     long_shot_pick: bool,
     output: crate::runtime::OutputFlags,
     tool: Tool,
+    group_last_tool: [Tool; 7],
     style: AnnotationStyle,
     history: History,
     draft: Option<Annotation>,
@@ -133,7 +238,8 @@ impl RegionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rendered_tex = render_to_gpui(&base, &[], None);
+        let committed_pixmap = pixmap_from_base(&base);
+        let rendered_tex = crate::paper_texture::rgb8_to_render_image(&base);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
@@ -152,13 +258,21 @@ impl RegionView {
             })
             .filter(Rect::valid);
 
+        let initial = initial_tool.unwrap_or(Tool::Select);
+        let mut group_last_tool = ToolGroup::ALL.map(ToolGroup::default_tool);
+        group_last_tool[initial.group() as usize] = initial;
+
         Self {
             base,
+            committed_pixmap,
             rendered_tex,
+            draft_patch: None,
+            stale_images: Vec::new(),
             selection,
             long_shot_pick,
             output,
-            tool: initial_tool.unwrap_or(Tool::Select),
+            tool: initial,
+            group_last_tool,
             style: AnnotationStyle::default(),
             history: History::new(),
             draft: None,
@@ -177,8 +291,36 @@ impl RegionView {
         (self.base.width as i32, self.base.height as i32)
     }
 
-    fn rebuild_tex(&mut self) {
-        self.rendered_tex = render_to_gpui(&self.base, self.history.items(), self.draft.as_ref());
+    fn replace_rendered_tex(&mut self, next: Arc<RenderImage>) {
+        let old = std::mem::replace(&mut self.rendered_tex, next);
+        self.stale_images.push(old);
+    }
+
+    fn clear_draft_patch(&mut self) {
+        if let Some((_, old)) = self.draft_patch.take() {
+            self.stale_images.push(old);
+        }
+    }
+
+    fn commit_item(&mut self, item: &Annotation) {
+        draw_annotation_onto(&mut self.committed_pixmap, &self.base, item);
+        let next = pixmap_to_gpui(&self.committed_pixmap);
+        self.replace_rendered_tex(next);
+    }
+
+    fn rebuild_committed(&mut self) {
+        self.committed_pixmap = render_pixmap(&self.base, self.history.items(), None);
+        let next = pixmap_to_gpui(&self.committed_pixmap);
+        self.replace_rendered_tex(next);
+    }
+
+    fn update_draft_patch(&mut self) {
+        let next = self
+            .draft
+            .as_ref()
+            .and_then(|item| render_effect_patch(&self.base, item));
+        self.clear_draft_patch();
+        self.draft_patch = next;
     }
 
     fn hit_handle(&self, pos: (f32, f32)) -> Option<Handle> {
@@ -201,13 +343,14 @@ impl RegionView {
         self.text_editor
             .update(cx, |s, cx| s.set_value("", window, cx));
         if !value.is_empty() {
-            self.history.push(Annotation::Text {
+            let item = Annotation::Text {
                 pos,
                 text: value,
                 color: self.style.color,
                 font_size: self.style.font_size,
-            });
-            self.rebuild_tex();
+            };
+            self.commit_item(&item);
+            self.history.push(item);
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
@@ -342,7 +485,13 @@ impl RegionView {
             cx.notify();
             return;
         };
-        crate::longshot::open_longshot(sel, self.output, Some(window.window_handle()), cx);
+        crate::longshot::open_longshot(
+            sel,
+            Some(self.img_size()),
+            self.output,
+            Some(window.window_handle()),
+            cx,
+        );
     }
 
     fn on_pointer_down(
@@ -369,13 +518,14 @@ impl RegionView {
                 && sel.contains(pos.0 as f64, pos.1 as f64)
             {
                 let num = self.history.next_step;
-                self.history.push(Annotation::Step {
+                let item = Annotation::Step {
                     center: pos,
                     number: num,
                     color: self.style.color,
                     radius: (12.0 + self.style.stroke_width * 0.6).clamp(13.0, 22.0),
-                });
-                self.rebuild_tex();
+                };
+                self.commit_item(&item);
+                self.history.push(item);
                 cx.notify();
             }
             return;
@@ -415,7 +565,7 @@ impl RegionView {
         } else {
             self.drag = DragMode::Drawing { start: pos };
             self.draft = self.make_initial_draft(pos);
-            self.rebuild_tex();
+            self.update_draft_patch();
         }
         cx.notify();
     }
@@ -496,7 +646,12 @@ impl RegionView {
                     pos
                 };
                 self.update_draft(start, end);
-                self.rebuild_tex();
+                if matches!(
+                    self.draft,
+                    Some(Annotation::Mosaic { .. } | Annotation::Blur { .. })
+                ) {
+                    self.update_draft_patch();
+                }
                 cx.notify();
             }
         }
@@ -513,6 +668,7 @@ impl RegionView {
                     self.drag = DragMode::None;
                     crate::longshot::open_longshot(
                         sel,
+                        Some(self.img_size()),
                         self.output,
                         Some(window.window_handle()),
                         cx,
@@ -521,9 +677,10 @@ impl RegionView {
                 }
             }
             DragMode::Drawing { .. } => {
+                self.clear_draft_patch();
                 if let Some(item) = self.draft.take() {
+                    self.commit_item(&item);
                     self.history.push(item);
-                    self.rebuild_tex();
                 }
             }
             _ => {}
@@ -835,15 +992,41 @@ impl RegionView {
             )
     }
 
+    fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.group_last_tool[tool.group() as usize] = tool;
+    }
+
+    fn activate_group(&mut self, group: ToolGroup, cycle_if_active: bool) {
+        let tools = group.tools();
+        if self.tool.group() == group {
+            if cycle_if_active && tools.len() > 1 {
+                let idx = tools.iter().position(|&t| t == self.tool).unwrap_or(0);
+                self.set_tool(tools[(idx + 1) % tools.len()]);
+            }
+            return;
+        }
+        let remembered = self.group_last_tool[group as usize];
+        self.set_tool(if tools.contains(&remembered) {
+            remembered
+        } else {
+            group.default_tool()
+        });
+    }
+
     fn render_toolbar(&self, sel: Rect, cx: &mut Context<Self>) -> impl IntoElement {
         let (sw, sh) = self.img_size();
+        let active_group = self.tool.group();
+        let group_tools = active_group.tools();
+        let show_subtools = group_tools.len() > 1;
         let right_inset = (sw as f32 - sel.x2() as f32)
             .max(12.0)
-            .min((sw as f32 - 910.0).max(12.0));
+            .min((sw as f32 - 700.0).max(12.0));
         let attr_right_inset = (sw as f32 - sel.x2() as f32)
             .max(12.0)
-            .min((sw as f32 - 520.0).max(12.0));
-        let has_attr_bar = self.tool.shows_color()
+            .min((sw as f32 - 660.0).max(12.0));
+        let has_attr_bar = show_subtools
+            || self.tool.shows_color()
             || self.tool.shows_stroke()
             || self.tool.shows_strength()
             || self.tool == Tool::Step;
@@ -875,12 +1058,20 @@ impl RegionView {
                     .flex_row()
                     .items_center()
                     .gap(px(2.))
-                    .children(Tool::ALL.into_iter().map(|tool| {
-                        let active = self.tool == tool;
+                    .children(ToolGroup::ALL.into_iter().map(|group| {
+                        let active = active_group == group;
+                        let has_more = group.tools().len() > 1;
+                        let label = if has_more && active {
+                            format!("{}·{}", group.label(), self.tool.label())
+                        } else if has_more {
+                            format!("{}▾", group.label())
+                        } else {
+                            group.label().to_string()
+                        };
                         div()
-                            .id(("rt", tool as usize))
+                            .id(("rtg", group as usize))
                             .cursor_pointer()
-                            .px(px(7.))
+                            .px(px(8.))
                             .py(px(4.))
                             .rounded(px(1.5))
                             .border_b_2()
@@ -899,7 +1090,7 @@ impl RegionView {
                                 if this.text_anchor.is_some() {
                                     this.commit_text(window, cx);
                                 }
-                                this.tool = tool;
+                                this.activate_group(group, false);
                                 cx.notify();
                             }))
                             .font_family(FONT_SERIF)
@@ -914,7 +1105,7 @@ impl RegionView {
                             } else {
                                 c(INK_SECONDARY)
                             })
-                            .child(tool.label())
+                            .child(label)
                     }))
                     .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c(INK_RULE_LIGHT)))
                     .child(tb_action(
@@ -923,7 +1114,7 @@ impl RegionView {
                         self.history.can_undo(),
                         cx.listener(|this, _, _, cx| {
                             if this.history.undo() {
-                                this.rebuild_tex();
+                                this.rebuild_committed();
                                 cx.notify();
                             }
                         }),
@@ -934,7 +1125,7 @@ impl RegionView {
                         self.history.can_redo(),
                         cx.listener(|this, _, _, cx| {
                             if this.history.redo() {
-                                this.rebuild_tex();
+                                this.rebuild_committed();
                                 cx.notify();
                             }
                         }),
@@ -1013,6 +1204,34 @@ impl RegionView {
                             .flex_row()
                             .items_center()
                             .gap(px(10.))
+                            .when(show_subtools, |bar| {
+                                bar.child(
+                                    div().flex().flex_row().items_center().gap(px(4.)).children(
+                                        group_tools.iter().copied().map(|tool| {
+                                            let active = self.tool == tool;
+                                            toggle_chip(
+                                                ("rts", tool as usize),
+                                                tool.label(),
+                                                active,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    if this.text_anchor.is_some() {
+                                                        this.commit_text(window, cx);
+                                                    }
+                                                    this.set_tool(tool);
+                                                    cx.notify();
+                                                }),
+                                            )
+                                        }),
+                                    ),
+                                )
+                                .when(
+                                    self.tool.shows_color()
+                                        || self.tool.shows_stroke()
+                                        || self.tool.shows_strength()
+                                        || self.tool == Tool::Step,
+                                    |b| b.child(div().w(px(1.)).h(px(16.)).bg(c(INK_RULE_LIGHT))),
+                                )
+                            })
                             .when(self.tool.shows_color(), |bar| {
                                 bar.child(div().flex().items_center().gap(px(4.)).children(
                                     PALETTE.into_iter().map(|(hex, _)| {
@@ -1213,6 +1432,9 @@ impl RegionView {
 
 impl Render for RegionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for old in self.stale_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
         if self.text_pending_focus {
             self.text_pending_focus = false;
             let fh = self.text_editor.read(cx).focus_handle(cx);
@@ -1272,64 +1494,56 @@ impl Render for RegionView {
                     "enter" => this.action_save(window, cx),
                     "z" if ctrl && shift => {
                         if this.history.redo() {
-                            this.rebuild_tex();
+                            this.rebuild_committed();
                             cx.notify();
                         }
                     }
                     "z" if ctrl => {
                         if this.history.undo() {
-                            this.rebuild_tex();
+                            this.rebuild_committed();
                             cx.notify();
                         }
                     }
                     "y" if ctrl => {
                         if this.history.redo() {
-                            this.rebuild_tex();
+                            this.rebuild_committed();
                             cx.notify();
                         }
                     }
                     "c" if ctrl => this.action_copy(window, cx),
                     "s" if ctrl => this.action_save(window, cx),
                     "1" => {
-                        this.tool = Tool::Select;
+                        this.activate_group(ToolGroup::Select, false);
                         cx.notify();
                     }
                     "2" => {
-                        this.tool = Tool::Pen;
+                        this.activate_group(ToolGroup::Brush, true);
                         cx.notify();
                     }
                     "3" => {
-                        this.tool = Tool::Highlighter;
+                        this.activate_group(ToolGroup::Line, true);
                         cx.notify();
                     }
                     "4" => {
-                        this.tool = Tool::Arrow;
+                        this.activate_group(ToolGroup::Shape, true);
                         cx.notify();
                     }
                     "5" => {
-                        this.tool = Tool::Rect;
+                        this.activate_group(ToolGroup::Mark, true);
                         cx.notify();
                     }
                     "6" => {
-                        this.tool = Tool::Step;
+                        this.activate_group(ToolGroup::Redact, true);
                         cx.notify();
                     }
                     "7" => {
-                        this.tool = Tool::Text;
-                        cx.notify();
-                    }
-                    "8" => {
-                        this.tool = Tool::Opaque;
-                        cx.notify();
-                    }
-                    "9" => {
-                        this.tool = Tool::Mosaic;
+                        this.activate_group(ToolGroup::Pick, false);
                         cx.notify();
                     }
                     _ => {}
                 }
             }))
-            // 冻结底图 + 全部纯 Rust 合成标注（与 PNG 导出 100% 逐像素一致）
+            // 冻结底图 + 已落笔标注（零拷贝 GPU 纹理）
             .child(
                 img(self.rendered_tex.clone())
                     .absolute()
@@ -1338,6 +1552,21 @@ impl Render for RegionView {
                     .w(px(sw as f32))
                     .h(px(sh as f32)),
             )
+            // 马赛克 / 模糊草稿脏矩形补丁（仅重算并上传选区局部）
+            .when_some(self.draft_patch.clone(), |root, (pr, tex)| {
+                root.child(
+                    img(tex)
+                        .absolute()
+                        .left(px(pr.x as f32))
+                        .top(px(pr.y as f32))
+                        .w(px(pr.w as f32))
+                        .h(px(pr.h as f32)),
+                )
+            })
+            // 其余草稿使用 GPUI 原生 GPU 矢量/四边形实时预览（拖拽零全屏像素拷贝）
+            .when_some(self.draft.clone(), |root, draft| {
+                root.child(render_draft_overlay(draft))
+            })
             // 暖墨暗纱遮罩
             .child(self.render_dim_veil(self.selection))
             // 选区框 + 尺寸签 + 控制点
@@ -1432,6 +1661,191 @@ impl Render for RegionView {
                 )
             })
     }
+}
+
+fn draft_hsla(color: u32, alpha: f32) -> Hsla {
+    let (r, g, b) = hex_rgb(color);
+    Rgba {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: alpha,
+    }
+    .into()
+}
+
+/// 拖拽期间的零拷贝 GPU 草稿预览（松手后由 `tiny-skia` 精确光栅化落盘，保证导出与预览一致）。
+fn render_draft_overlay(draft: Annotation) -> AnyElement {
+    match draft {
+        Annotation::Opaque { rect, color } => {
+            let r = rect.normalized();
+            if !r.valid() {
+                return div().into_any_element();
+            }
+            div()
+                .absolute()
+                .left(px(r.x as f32))
+                .top(px(r.y as f32))
+                .w(px(r.w as f32))
+                .h(px(r.h as f32))
+                .bg(c(color))
+                .into_any_element()
+        }
+        Annotation::Rect {
+            rect,
+            color,
+            width,
+            filled,
+            rounded,
+        } => {
+            let r = rect.normalized();
+            if !r.valid() {
+                return div().into_any_element();
+            }
+            let rad = if rounded {
+                10.0f32.min(r.w as f32 * 0.35).min(r.h as f32 * 0.35)
+            } else {
+                0.0
+            };
+            let base = div()
+                .absolute()
+                .left(px(r.x as f32))
+                .top(px(r.y as f32))
+                .w(px(r.w as f32))
+                .h(px(r.h as f32))
+                .rounded(px(rad));
+            if filled {
+                base.bg(c(color)).into_any_element()
+            } else {
+                base.border(px(width.max(1.0)))
+                    .border_color(c(color))
+                    .into_any_element()
+            }
+        }
+        Annotation::Ellipse {
+            rect,
+            color,
+            width,
+            filled,
+        } => {
+            let r = rect.normalized();
+            if !r.valid() {
+                return div().into_any_element();
+            }
+            let base = div()
+                .absolute()
+                .left(px(r.x as f32))
+                .top(px(r.y as f32))
+                .w(px(r.w as f32))
+                .h(px(r.h as f32))
+                .rounded_full();
+            if filled {
+                base.bg(c(color)).into_any_element()
+            } else {
+                base.border(px(width.max(1.0)))
+                    .border_color(c(color))
+                    .into_any_element()
+            }
+        }
+        Annotation::Pen {
+            points,
+            color,
+            width,
+        } => vector_polyline_canvas(points, draft_hsla(color, 1.0), width.max(1.0)),
+        Annotation::Highlighter {
+            points,
+            color,
+            width,
+        } => vector_polyline_canvas(
+            points,
+            draft_hsla(color, 88.0 / 255.0),
+            (width * 3.4).max(12.0),
+        ),
+        Annotation::Line {
+            start,
+            end,
+            color,
+            width,
+        } => vector_polyline_canvas(vec![start, end], draft_hsla(color, 1.0), width.max(1.0)),
+        Annotation::Arrow {
+            start,
+            end,
+            color,
+            width,
+        } => arrow_draft_canvas(start, end, draft_hsla(color, 1.0), width.max(1.0)),
+        Annotation::Mosaic { .. }
+        | Annotation::Blur { .. }
+        | Annotation::Step { .. }
+        | Annotation::Text { .. } => div().into_any_element(),
+    }
+}
+
+fn vector_polyline_canvas(points: Vec<(f32, f32)>, color: Hsla, width: f32) -> AnyElement {
+    if points.is_empty() {
+        return div().into_any_element();
+    }
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let mut pb = PathBuilder::stroke(px(width));
+            pb.move_to(point(px(points[0].0), px(points[0].1)));
+            if points.len() == 1 {
+                pb.line_to(point(px(points[0].0 + 0.5), px(points[0].1)));
+            } else {
+                for &(x, y) in &points[1..] {
+                    pb.line_to(point(px(x), px(y)));
+                }
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+fn arrow_draft_canvas(start: (f32, f32), end: (f32, f32), color: Hsla, width: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let dx = end.0 - start.0;
+            let dy = end.1 - start.1;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 2.0 {
+                return;
+            }
+            let ux = dx / len;
+            let uy = dy / len;
+            let head_len = (width * 4.2).max(12.0).min(len * 0.65);
+            let head_half_w = head_len * 0.42;
+            let shaft_end = (end.0 - ux * head_len * 0.72, end.1 - uy * head_len * 0.72);
+
+            let mut shaft = PathBuilder::stroke(px(width));
+            shaft.move_to(point(px(start.0), px(start.1)));
+            shaft.line_to(point(px(shaft_end.0), px(shaft_end.1)));
+            if let Ok(path) = shaft.build() {
+                window.paint_path(path, color);
+            }
+
+            let bx = end.0 - ux * head_len;
+            let by = end.1 - uy * head_len;
+            let px_off = -uy * head_half_w;
+            let py_off = ux * head_half_w;
+            let mut head = PathBuilder::fill();
+            head.move_to(point(px(end.0), px(end.1)));
+            head.line_to(point(px(bx + px_off), px(by + py_off)));
+            head.line_to(point(px(bx - px_off), px(by - py_off)));
+            head.close();
+            if let Ok(path) = head.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 fn tb_action(

@@ -36,29 +36,13 @@ sha2 = "=0.10.9"
 toml = "=1.1.2"
 ureq = { version = "=3.3.0", features = ["json"] }
 
-# Long-shot-only Wayland stack. Kept in vellum-ui so vellum/vellumctl never pay
-# protocol code or dependencies on the shortcut hot path.
-memmap2 = "=0.9.11"
+# Temporary files for private recovery and portal tests.
 tempfile = "=3.27.0"
-wayland-client = { version = "=0.31.14", features = ["system"] }
-wayland-protocols = { version = "=0.32.13", features = ["client", "unstable", "staging"] }
-wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 
-# GTK stack. These seven versions must move as a set: gtk4 0.11.4 builds on
-# glib 0.22 / cairo-sys 0.22, and the default resolve of pangocairo picks 0.21,
-# which drags in a second cairo-rs. Two cairo-rs versions means the surface
-# type pango draws onto is not the type gtk accepts, so text rendering breaks
-# at compile time. Verified together with a real `cargo build`.
-# v4_12 unlocks `CssProvider::load_from_string`; the deprecated
-# `load_from_data` is the only alternative below that baseline. The system here
-# ships GTK 4.22, and gtk4-sys enforces the floor at build time.
+# Minimal GLib/GTK binding kept for `vellum-ui` (`shortcuts-service` uses
+# `gtk4::gio` / `gtk4::glib` without creating GTK windows).
 gtk4 = { version = "=0.11.4", features = ["v4_12"] }
-gtk4-layer-shell = "=0.8.0"
-gdk4 = "=0.11.4"
 glib = "=0.22.8"
-cairo = { package = "cairo-rs", version = "=0.22.0" }
-pango = "=0.22.8"
-pangocairo = "=0.22.8"
 
 # GPUI frontend (Phase 1+ local migration alongside vellum-ui).
 gpui-kit = "=1.2.0"

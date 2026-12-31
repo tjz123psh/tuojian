@@ -9,7 +9,14 @@ use crate::recording_capsule::{
     CAPSULE_H_COLLAPSED, CAPSULE_H_EXPANDED, CAPSULE_W, CapsuleActions, CapsuleMetric,
     CapsuleProps, CapsuleState, CaptureMode, NoticeTone, format_elapsed, render_capsule_window,
 };
-use crate::window_chrome::{float_self_soon, floating_options, unique_window_id};
+use crate::theme::{
+    CINNABAR, FONT_MONO, FONT_SERIF, INK_PRIMARY, INK_RULE_LIGHT, INK_WOODBLOCK, PAPER_HIGHLIGHT,
+    PAPER_SLIP, PAPER_SPINE, WINDOW_CORNER_RADIUS, c,
+};
+use crate::widgets::status_stamp;
+use crate::window_chrome::unique_window_id;
+use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +29,275 @@ use vellum_stitch::{StitchDecision, StitchResult, Stitcher};
 
 const MAX_QUEUED_FRAMES: usize = 8;
 const FINAL_GRAB_GRACE: Duration = Duration::from_millis(380);
+const HANDOFF_START_DELAY: Duration = Duration::from_millis(240);
 const PREVIEW_MAX_W: usize = 352;
 const PREVIEW_MAX_H: usize = 168;
+
+/// 录制边框厚度（严格置于选区外侧，绝不进入采集区域）。
+const HIGHLIGHT_W: i32 = 4;
+/// 控制笺与录制边框外缘之间的最小间距。
+const PANEL_GAP: i32 = 12;
+const SCREEN_PAD: i32 = 12;
+const MICRO_H_W: u32 = 384;
+const MICRO_H_H: u32 = 54;
+const MICRO_V_W: u32 = 116;
+const MICRO_V_H: u32 = 240;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapsuleLayout {
+    Full,
+    MicroHorizontal,
+    MicroVertical,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapsulePlacement {
+    layout: CapsuleLayout,
+    anchor: Anchor,
+    /// CSS 顺序：(top, right, bottom, left)
+    margin: (i32, i32, i32, i32),
+    width: u32,
+    height: u32,
+    can_expand: bool,
+    /// 用于单测验证不与采集区域相交的屏幕矩形。
+    rect: Rect,
+}
+
+/// 生成 4 条严格位于 `rect` 外侧的录制边框条（角部外延对齐，无缺口、不侵入选区）。
+fn edge_rects(rect: Rect, screen: (i32, i32), width: i32) -> Vec<Rect> {
+    let rect = rect.normalized();
+    let (sw, sh) = screen;
+    if !rect.valid() || width <= 0 || sw <= 0 || sh <= 0 {
+        return Vec::new();
+    }
+    let has_top = rect.y >= width;
+    let has_bot = rect.y2() + width <= sh;
+    let has_left = rect.x >= width;
+    let has_right = rect.x2() + width <= sw;
+    let ext_l = if has_left { width } else { 0 };
+    let ext_r = if has_right { width } else { 0 };
+
+    let mut edges = Vec::with_capacity(4);
+    if has_top {
+        edges.push(Rect::new(
+            rect.x - ext_l,
+            rect.y - width,
+            rect.w + ext_l + ext_r,
+            width,
+        ));
+    }
+    if has_bot {
+        edges.push(Rect::new(
+            rect.x - ext_l,
+            rect.y2(),
+            rect.w + ext_l + ext_r,
+            width,
+        ));
+    }
+    if has_left {
+        edges.push(Rect::new(rect.x - width, rect.y, width, rect.h));
+    }
+    if has_right {
+        edges.push(Rect::new(rect.x2(), rect.y, width, rect.h));
+    }
+    edges.retain(|r| r.w > 0 && r.h > 0);
+    edges
+}
+
+/// 选择严格落在采集区域外侧的控制笺停靠位置：右 → 左 → 下 → 上 → 紧凑横条 → 紧凑竖条 → 隐藏。
+fn choose_capsule_placement(rect: Rect, screen: (i32, i32)) -> CapsulePlacement {
+    let rect = rect.normalized();
+    let (sw, sh) = screen;
+    let clearance = HIGHLIGHT_W + PANEL_GAP;
+    let fw = CAPSULE_W as i32;
+    let fh = CAPSULE_H_COLLAPSED as i32;
+    let fmax = CAPSULE_H_EXPANDED as i32;
+
+    // 1. 右侧完整控制笺
+    let rx = rect.x2() + clearance;
+    if rx + fw <= sw {
+        let can_expand = fmax <= sh - SCREEN_PAD * 2;
+        let reserve_h = if can_expand { fmax } else { fh };
+        let cy = rect.y + (rect.h - fh) / 2;
+        let max_y = (sh - reserve_h - SCREEN_PAD).max(0);
+        let y = cy.clamp(SCREEN_PAD.min(max_y), max_y);
+        return CapsulePlacement {
+            layout: CapsuleLayout::Full,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (y, 0, 0, rx),
+            width: CAPSULE_W,
+            height: CAPSULE_H_COLLAPSED,
+            can_expand,
+            rect: Rect::new(rx, y, fw, fh),
+        };
+    }
+
+    // 2. 左侧完整控制笺
+    let lx = rect.x - clearance - fw;
+    if lx >= 0 {
+        let can_expand = fmax <= sh - SCREEN_PAD * 2;
+        let reserve_h = if can_expand { fmax } else { fh };
+        let cy = rect.y + (rect.h - fh) / 2;
+        let max_y = (sh - reserve_h - SCREEN_PAD).max(0);
+        let y = cy.clamp(SCREEN_PAD.min(max_y), max_y);
+        return CapsulePlacement {
+            layout: CapsuleLayout::Full,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (y, 0, 0, lx),
+            width: CAPSULE_W,
+            height: CAPSULE_H_COLLAPSED,
+            can_expand,
+            rect: Rect::new(lx, y, fw, fh),
+        };
+    }
+
+    // 3. 下方完整控制笺
+    let by = rect.y2() + clearance;
+    if by + fh <= sh {
+        let cx = rect.x + (rect.w - fw) / 2;
+        let max_x = (sw - fw - SCREEN_PAD).max(0);
+        let x = cx.clamp(SCREEN_PAD.min(max_x), max_x);
+        let can_expand = by + fmax <= sh;
+        return CapsulePlacement {
+            layout: CapsuleLayout::Full,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (by, 0, 0, x),
+            width: CAPSULE_W,
+            height: CAPSULE_H_COLLAPSED,
+            can_expand,
+            rect: Rect::new(x, by, fw, fh),
+        };
+    }
+
+    // 4. 上方完整控制笺（锚定底边，若展开「览卷」则向上延伸，绝不压入选区）
+    let ay = rect.y - clearance - fh;
+    if ay >= 0 {
+        let cx = rect.x + (rect.w - fw) / 2;
+        let max_x = (sw - fw - SCREEN_PAD).max(0);
+        let x = cx.clamp(SCREEN_PAD.min(max_x), max_x);
+        let mb = (sh - (rect.y - clearance)).max(0);
+        let can_expand = rect.y - clearance - fmax >= 0;
+        return CapsulePlacement {
+            layout: CapsuleLayout::Full,
+            anchor: Anchor::BOTTOM | Anchor::LEFT,
+            margin: (0, 0, mb, x),
+            width: CAPSULE_W,
+            height: CAPSULE_H_COLLAPSED,
+            can_expand,
+            rect: Rect::new(x, ay, fw, fh),
+        };
+    }
+
+    // 5. 紧凑横条（下 → 上）
+    let mw = MICRO_H_W as i32;
+    let mh = MICRO_H_H as i32;
+    let mx = (rect.x + (rect.w - mw) / 2).clamp(0, (sw - mw).max(0));
+    if rect.y2() + clearance + mh <= sh && mw <= sw {
+        let y = rect.y2() + clearance;
+        return CapsulePlacement {
+            layout: CapsuleLayout::MicroHorizontal,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (y, 0, 0, mx),
+            width: MICRO_H_W,
+            height: MICRO_H_H,
+            can_expand: false,
+            rect: Rect::new(mx, y, mw, mh),
+        };
+    }
+    if rect.y - clearance - mh >= 0 && mw <= sw {
+        let y = rect.y - clearance - mh;
+        return CapsulePlacement {
+            layout: CapsuleLayout::MicroHorizontal,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (y, 0, 0, mx),
+            width: MICRO_H_W,
+            height: MICRO_H_H,
+            can_expand: false,
+            rect: Rect::new(mx, y, mw, mh),
+        };
+    }
+
+    // 6. 紧凑竖条（右 → 左）
+    let vw = MICRO_V_W as i32;
+    let vh = MICRO_V_H as i32;
+    let vy = (rect.y + (rect.h - vh) / 2).clamp(0, (sh - vh).max(0));
+    if rect.x2() + clearance + vw <= sw && vh <= sh {
+        let x = rect.x2() + clearance;
+        return CapsulePlacement {
+            layout: CapsuleLayout::MicroVertical,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (vy, 0, 0, x),
+            width: MICRO_V_W,
+            height: MICRO_V_H,
+            can_expand: false,
+            rect: Rect::new(x, vy, vw, vh),
+        };
+    }
+    if rect.x - clearance - vw >= 0 && vh <= sh {
+        let x = rect.x - clearance - vw;
+        return CapsulePlacement {
+            layout: CapsuleLayout::MicroVertical,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: (vy, 0, 0, x),
+            width: MICRO_V_W,
+            height: MICRO_V_H,
+            can_expand: false,
+            rect: Rect::new(x, vy, vw, vh),
+        };
+    }
+
+    // 7. 无任何安全区域：绝不侵入选区，仅保留 1×1 透明穿透锚点，等待快捷键 SIGUSR1 完成
+    CapsulePlacement {
+        layout: CapsuleLayout::Hidden,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: (0, 0, 0, 0),
+        width: 1,
+        height: 1,
+        can_expand: false,
+        rect: Rect::new(0, 0, 0, 0),
+    }
+}
+
+#[derive(Default)]
+struct OverlayHandles {
+    closed: bool,
+    windows: Vec<AnyWindowHandle>,
+}
+
+impl OverlayHandles {
+    fn register_or_close(&mut self, handle: AnyWindowHandle, cx: &mut App) {
+        if self.closed {
+            let _ = cx.update_window(handle, |_, window, _| {
+                window.remove_window();
+            });
+        } else {
+            self.windows.push(handle);
+        }
+    }
+
+    fn close_all(&mut self, cx: &mut App) {
+        self.closed = true;
+        for handle in self.windows.drain(..) {
+            let _ = cx.update_window(handle, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
+}
+
+struct HighlightStripView;
+
+impl Render for HighlightStripView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // 外墨内朱砂的乌丝细框（总厚 4px，严格位于采集区域之外）
+        div()
+            .size_full()
+            .bg(c(INK_WOODBLOCK))
+            .p(px(1.))
+            .child(div().size_full().bg(c(CINNABAR)))
+    }
+}
 
 #[derive(Clone, Default)]
 struct LiveStats {
@@ -111,7 +385,7 @@ impl SharedSession {
     }
 }
 
-fn spawn_longshot_workers(rect: Rect, shared: Arc<SharedSession>) {
+fn spawn_longshot_workers(rect: Rect, start_delay: Duration, shared: Arc<SharedSession>) {
     let cfg = Config::load();
     let max_diff = cfg.longshot.max_diff;
     let min_shift_px = cfg.longshot.min_shift_px;
@@ -119,6 +393,18 @@ fn spawn_longshot_workers(rect: Rect, shared: Arc<SharedSession>) {
 
     let capture_shared = Arc::clone(&shared);
     let capture_handle = thread::spawn(move || {
+        // 从区域选区交接时短暂等待覆盖层完全退场，避免首帧录到暗纱。
+        if !start_delay.is_zero() {
+            let start = Instant::now();
+            while start.elapsed() < start_delay {
+                if capture_shared.stop.load(Ordering::Relaxed)
+                    || capture_shared.abort.load(Ordering::Relaxed)
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         let mut warmed = false;
         let mut consecutive_failures = 0u32;
         while !capture_shared.stop.load(Ordering::Relaxed)
@@ -299,9 +585,58 @@ fn spawn_longshot_workers(rect: Rect, shared: Arc<SharedSession>) {
     });
 }
 
-/// 打开真实长卷录制控制笺（使用默认配置与 `vellum-stitch` 拼接）。
+fn spawn_highlight_strips(
+    rect: Rect,
+    screen: (i32, i32),
+    handles: Arc<Mutex<OverlayHandles>>,
+    cx: &mut App,
+) {
+    for edge in edge_rects(rect, screen, HIGHLIGHT_W) {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(edge.w as f32), px(edge.h as f32)),
+            ))),
+            titlebar: None,
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "vellum-longshot-highlight".to_string(),
+                layer: Layer::Overlay,
+                anchor: Anchor::TOP | Anchor::LEFT,
+                exclusive_zone: Some(px(-1.)),
+                exclusive_edge: None,
+                margin: Some((px(edge.y as f32), px(0.), px(0.), px(edge.x as f32))),
+                keyboard_interactivity: KeyboardInteractivity::None,
+            }),
+            is_resizable: false,
+            window_decorations: Some(WindowDecorations::Server),
+            app_id: Some(unique_window_id("longshot-edge")),
+            window_background: WindowBackgroundAppearance::Opaque,
+            focus: false,
+            ..Default::default()
+        };
+        let handles_for_task = Arc::clone(&handles);
+        let task = cx.open_window(options, |window, cx| {
+            window.set_input_region(Some(&[]));
+            cx.new(|_| HighlightStripView)
+        });
+        cx.spawn(async move |cx| {
+            if let Ok(wh) = task.await {
+                cx.update(|cx| {
+                    handles_for_task
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .register_or_close(wh.into(), cx);
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+/// 打开真实长卷录制控制笺（优先 `LayerShell` 外置边框与停靠，不支持时回退悬浮窗）。
 pub fn open_longshot(
     rect: Rect,
+    screen_hint: Option<(i32, i32)>,
     output: crate::runtime::OutputFlags,
     close_after: Option<AnyWindowHandle>,
     cx: &mut App,
@@ -314,12 +649,154 @@ pub fn open_longshot(
         return;
     }
     crate::runtime::arm_finish_signal(true);
+    let screen = screen_hint.or_else(|| {
+        cx.primary_display()
+            .or_else(|| cx.displays().into_iter().next())
+            .map(|d| {
+                let s = d.bounds().size;
+                (f32::from(s.width) as i32, f32::from(s.height) as i32)
+            })
+    });
     let app_id = unique_window_id("longshot");
     let title = "Vellum · 长卷摄录".to_string();
     let shared = Arc::new(SharedSession::new());
-    spawn_longshot_workers(rect, Arc::clone(&shared));
+    let start_delay = if close_after.is_some() {
+        HANDOFF_START_DELAY
+    } else {
+        Duration::ZERO
+    };
+    spawn_longshot_workers(rect, start_delay, Arc::clone(&shared));
 
-    let options = floating_options(
+    let overlays = Arc::new(Mutex::new(OverlayHandles::default()));
+    let Some(screen_size) = screen.filter(|&(w, h)| w > 0 && h > 0) else {
+        open_longshot_floating_fallback(
+            app_id,
+            title,
+            rect,
+            output,
+            shared,
+            overlays,
+            close_after,
+            cx,
+        );
+        return;
+    };
+
+    let placement = choose_capsule_placement(rect, screen_size);
+    if placement.layout == CapsuleLayout::Hidden {
+        io::notify(
+            "Vellum 长卷已开始",
+            "选区占满屏幕，控制笺已隐藏以免入镜；再次按长截图快捷键即可完成",
+            "normal",
+        );
+    }
+    let layer_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(placement.width as f32), px(placement.height as f32)),
+        ))),
+        titlebar: None,
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "vellum-longshot-panel".to_string(),
+            layer: Layer::Overlay,
+            anchor: placement.anchor,
+            exclusive_zone: Some(px(-1.)),
+            exclusive_edge: None,
+            margin: Some((
+                px(placement.margin.0 as f32),
+                px(placement.margin.1 as f32),
+                px(placement.margin.2 as f32),
+                px(placement.margin.3 as f32),
+            )),
+            keyboard_interactivity: if placement.layout == CapsuleLayout::Hidden {
+                KeyboardInteractivity::None
+            } else {
+                KeyboardInteractivity::OnDemand
+            },
+        }),
+        is_resizable: false,
+        window_decorations: Some(WindowDecorations::Server),
+        app_id: Some(app_id.clone()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        focus: false,
+        ..Default::default()
+    };
+
+    let app_id_ls = app_id.clone();
+    let title_ls = title.clone();
+    let shared_ls = Arc::clone(&shared);
+    let overlays_ls = Arc::clone(&overlays);
+    let task = cx.open_window(layer_options, move |window, cx| {
+        if placement.layout == CapsuleLayout::Hidden {
+            window.set_input_region(Some(&[]));
+        }
+        cx.new(|cx| {
+            LongshotView::live(
+                app_id_ls,
+                title_ls,
+                rect,
+                output,
+                shared_ls,
+                overlays_ls,
+                placement,
+                true,
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.spawn(async move |cx| {
+        if let Err(err) = task.await {
+            eprintln!("[vellum-gpui] longshot LayerShell 不可用，回退悬浮窗：{err}");
+        } else {
+            cx.update(|cx| {
+                spawn_highlight_strips(rect, screen_size, overlays, cx);
+                if let Some(old) = close_after {
+                    let _ = cx.update_window(old, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+            });
+            return;
+        }
+        cx.update(|cx| {
+            open_longshot_floating_fallback(
+                app_id,
+                title,
+                rect,
+                output,
+                shared,
+                overlays,
+                close_after,
+                cx,
+            );
+        });
+    })
+    .detach();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_longshot_floating_fallback(
+    app_id: String,
+    title: String,
+    rect: Rect,
+    output: crate::runtime::OutputFlags,
+    shared: Arc<SharedSession>,
+    overlays: Arc<Mutex<OverlayHandles>>,
+    close_after: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
+    let fallback_placement = CapsulePlacement {
+        layout: CapsuleLayout::Full,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: (0, 0, 0, 0),
+        width: CAPSULE_W,
+        height: CAPSULE_H_COLLAPSED,
+        can_expand: true,
+        rect: Rect::new(0, 0, CAPSULE_W as i32, CAPSULE_H_COLLAPSED as i32),
+    };
+    let options = crate::window_chrome::floating_options(
         app_id.clone(),
         CAPSULE_W,
         CAPSULE_H_COLLAPSED,
@@ -328,33 +805,28 @@ pub fn open_longshot(
         cx,
     );
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        float_self_soon(
+        crate::window_chrome::float_self_soon(
             app_id.clone(),
             title.clone(),
             CAPSULE_W,
             CAPSULE_H_COLLAPSED,
         );
-        cx.new(|cx| LongshotView::live(app_id, title, rect, output, shared, window, cx))
+        cx.new(|cx| {
+            LongshotView::live(
+                app_id,
+                title,
+                rect,
+                output,
+                shared,
+                overlays,
+                fallback_placement,
+                false,
+                window,
+                cx,
+            )
+        })
     });
     crate::window_chrome::finish_open(task, close_after, cx);
-}
-
-/// 打开合成演练控制笺（用于界面核验与视觉回归，不抓取真实桌面）。
-pub fn open_longshot_demo(state_name: &str, expanded: bool, cx: &mut App) {
-    let app_id = unique_window_id("longshot-demo");
-    let title = "Vellum · 长卷摄录".to_string();
-    let h = if expanded {
-        CAPSULE_H_EXPANDED
-    } else {
-        CAPSULE_H_COLLAPSED
-    };
-    let options = floating_options(app_id.clone(), CAPSULE_W, h, false, true, cx);
-    let mode = state_name.to_string();
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        float_self_soon(app_id.clone(), title.clone(), CAPSULE_W, h);
-        cx.new(|cx| LongshotView::demo(app_id, title, &mode, expanded, window, cx))
-    })
-    .detach();
 }
 
 struct LongshotView {
@@ -363,6 +835,9 @@ struct LongshotView {
     rect: Rect,
     output: crate::runtime::OutputFlags,
     shared: Option<Arc<SharedSession>>,
+    overlays: Arc<Mutex<OverlayHandles>>,
+    placement: CapsulePlacement,
+    is_layer_shell: bool,
     stats: LiveStats,
     paused: bool,
     preview_expanded: bool,
@@ -375,23 +850,32 @@ struct LongshotView {
 }
 
 impl LongshotView {
+    #[allow(clippy::too_many_arguments)]
     fn live(
         app_id: String,
         title: String,
         rect: Rect,
         output: crate::runtime::OutputFlags,
         shared: Arc<SharedSession>,
+        overlays: Arc<Mutex<OverlayHandles>>,
+        placement: CapsulePlacement,
+        is_layer_shell: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        focus_handle.focus(window, cx);
+        if placement.layout != CapsuleLayout::Hidden {
+            focus_handle.focus(window, cx);
+        }
         let view = Self {
             app_id,
             title,
             rect,
             output,
             shared: Some(shared),
+            overlays,
+            placement,
+            is_layer_shell,
             stats: LiveStats::default(),
             paused: false,
             preview_expanded: false,
@@ -404,67 +888,6 @@ impl LongshotView {
         };
         view.start_polling(window, cx);
         view
-    }
-
-    fn demo(
-        app_id: String,
-        title: String,
-        mode: &str,
-        expanded: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let focus_handle = cx.focus_handle();
-        focus_handle.focus(window, cx);
-        let mut stats = LiveStats::default();
-        let mut paused = false;
-        let mut elapsed_secs = 0u64;
-
-        if mode != "waiting" {
-            let (frames, thumb) = build_demo_stitched_thumb();
-            stats.frames_grabbed = 14;
-            stats.frames_used = frames.frames_used;
-            stats.current_height = frames.current_height();
-            stats.last_added = 120;
-            stats.last_decision = Some(StitchDecision::Accepted);
-            stats.preview_dims = thumb.as_ref().map(|t| (t.width, t.height));
-            stats.preview_thumb = thumb.as_ref().map(rgb8_to_render_image);
-            elapsed_secs = 18;
-        }
-        match mode {
-            "paused" => {
-                paused = true;
-                elapsed_secs = 24;
-            }
-            "warning" => {
-                stats.rejected_streak = 4;
-                stats.last_decision = Some(StitchDecision::Rejected);
-                stats.last_added = 0;
-                elapsed_secs = 31;
-            }
-            "finalizing" => {
-                stats.finalizing = true;
-                elapsed_secs = 39;
-            }
-            _ => {}
-        }
-
-        Self {
-            app_id,
-            title,
-            rect: Rect::new(360, 180, 960, 560),
-            output: crate::runtime::OutputFlags::default(),
-            shared: None,
-            stats,
-            paused,
-            preview_expanded: expanded,
-            paper_collapsed: build_paper_texture(CAPSULE_W, CAPSULE_H_COLLAPSED),
-            paper_expanded: build_paper_texture(CAPSULE_W, CAPSULE_H_EXPANDED),
-            elapsed_acc: Duration::from_secs(elapsed_secs),
-            last_tick: Instant::now(),
-            focus_handle,
-            handled_finish: false,
-        }
     }
 
     fn start_polling(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -537,12 +960,20 @@ impl LongshotView {
         true
     }
 
+    fn close_overlays(&self, cx: &mut App) {
+        self.overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close_all(cx);
+    }
+
     fn handle_finished(
         &mut self,
         outcome: Result<FinishedOutput, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_overlays(cx);
         match outcome {
             Ok(FinishedOutput {
                 cancelled: true, ..
@@ -598,23 +1029,15 @@ impl LongshotView {
                         }
                     }
                 }
-                // 有拼接警告、开启了 always_preview、或既不保存也不复制时，在展卷窗保留结果
-                if p.always_preview || warning.is_some() || (!do_save && !do_copy) {
-                    crate::preview::open_preview_image_with_notice(
-                        image,
-                        format!("长卷截图 · {} 帧", res.frames_used),
-                        warning,
-                        Some(window.window_handle()),
-                        cx,
-                    );
-                } else {
-                    io::notify(
-                        "Vellum 长卷完成",
-                        &format!("{}×{} · {}", image.width, image.height, parts.join(" · ")),
-                        "low",
-                    );
-                    window.remove_window();
-                }
+                // 与旧版长截图行为一致：完成后始终在「展卷」预览窗打开，方便立即审阅、识字、钉图或处理告警。
+                let _ = (p.always_preview, parts);
+                crate::preview::open_preview_image_with_notice(
+                    image,
+                    format!("长卷截图 · {} 帧", res.frames_used),
+                    warning,
+                    Some(window.window_handle()),
+                    cx,
+                );
             }
             Err(err) => {
                 crate::runtime::arm_finish_signal(false);
@@ -636,6 +1059,9 @@ impl LongshotView {
     }
 
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.placement.can_expand {
+            return;
+        }
         self.preview_expanded = !self.preview_expanded;
         let h = if self.preview_expanded {
             CAPSULE_H_EXPANDED
@@ -643,23 +1069,26 @@ impl LongshotView {
             CAPSULE_H_COLLAPSED
         };
         window.resize(size(px(CAPSULE_W as f32), px(h as f32)));
-        let app_id = self.app_id.clone();
-        let title = self.title.clone();
-        thread::spawn(move || {
-            let ctl = platform::window_control();
-            if let Some(win) = ctl.own_window(&app_id, &title) {
-                ctl.set_window_size(&win, CAPSULE_W as i32, h as i32);
-            }
-        });
+        if !self.is_layer_shell {
+            let app_id = self.app_id.clone();
+            let title = self.title.clone();
+            thread::spawn(move || {
+                let ctl = platform::window_control();
+                if let Some(win) = ctl.own_window(&app_id, &title) {
+                    ctl.set_window_size(&win, CAPSULE_W as i32, h as i32);
+                }
+            });
+        }
         cx.notify();
     }
 
-    fn request_cancel(&mut self, window: &mut Window) {
+    fn request_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::runtime::arm_finish_signal(false);
         crate::runtime::set_exit_cancelled();
         if let Some(shared) = &self.shared {
             shared.request_cancel();
         }
+        self.close_overlays(cx);
         window.remove_window();
     }
 
@@ -728,7 +1157,7 @@ fn derive_capsule_status(
     if stats.frames_used <= 1 {
         return (
             CapsuleState::Waiting,
-            "请缓慢向下滚动目标区域，切勿将此笺移入滚屏内".into(),
+            "请缓慢滚动目标区域 · 完成后点「完成成稿」或再按快捷键".into(),
             NoticeTone::Normal,
         );
     }
@@ -748,7 +1177,16 @@ fn derive_capsule_status(
 
 impl Render for LongshotView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.placement.layout == CapsuleLayout::Hidden {
+            return div().size_full().bg(transparent_black());
+        }
         let (state, notice, tone) = self.derive_status();
+        if self.placement.layout == CapsuleLayout::MicroHorizontal {
+            return self.render_micro_horizontal(state, cx);
+        }
+        if self.placement.layout == CapsuleLayout::MicroVertical {
+            return self.render_micro_vertical(state, cx);
+        }
         let paper_bg = if self.preview_expanded {
             self.paper_expanded.clone()
         } else {
@@ -803,6 +1241,7 @@ impl Render for LongshotView {
             notice,
             notice_tone: tone,
             preview_expanded: self.preview_expanded,
+            preview_allowed: self.placement.can_expand,
             preview_tex: self.stats.preview_thumb.clone(),
             preview_caption: preview_caption.into(),
             finish_enabled: true,
@@ -814,42 +1253,249 @@ impl Render for LongshotView {
             on_toggle_preview: Box::new(
                 cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
             ),
-            on_cancel: Box::new(cx.listener(|this, _, window, _| this.request_cancel(window))),
+            on_cancel: Box::new(cx.listener(|this, _, window, cx| this.request_cancel(window, cx))),
             on_finish: Box::new(cx.listener(|this, _, window, cx| this.request_finish(window, cx))),
         };
 
-        render_capsule_window(
+        let shell = render_capsule_window(
             paper_bg,
             props,
             actions,
-            cx.listener(|this, _, window, _| this.request_cancel(window)),
-        )
-        .track_focus(&self.focus_handle)
-        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-            match ev.keystroke.key.as_str() {
-                "space" => {
-                    this.toggle_pause(cx);
-                    cx.stop_propagation();
+            cx.listener(|this, _, window, cx| this.request_cancel(window, cx)),
+        );
+        let shell = if self.is_layer_shell {
+            // 绕过 WindowBorder 后由外壳自带 1px 墨色外线，与 24px 圆角宣纸底纹严密贴合。
+            shell
+                .border_1()
+                .border_color(c(INK_WOODBLOCK))
+                .rounded(px(WINDOW_CORNER_RADIUS - 1.0))
+        } else {
+            shell
+        };
+        shell
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "space" => {
+                        this.toggle_pause(cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.request_finish(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        this.request_cancel(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "p" => {
+                        this.toggle_preview(window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 }
-                "enter" => {
-                    this.request_finish(window, cx);
-                    cx.stop_propagation();
-                }
-                "escape" => {
-                    this.request_cancel(window);
-                    cx.stop_propagation();
-                }
-                "p" => {
-                    this.toggle_preview(window, cx);
-                    cx.stop_propagation();
-                }
-                _ => {}
-            }
-        }))
+            }))
     }
 }
 
-/// 生成一组真实走过 `vellum-stitch::Stitcher` 的合成滚屏帧，供演练与单测使用。
+impl LongshotView {
+    fn render_micro_horizontal(&self, state: CapsuleState, cx: &mut Context<Self>) -> Div {
+        let (state_label, dot_color, fg_color, bg_color) = state.stamp();
+        let is_finalizing = self.stats.finalizing;
+        div()
+            .size_full()
+            .rounded(px(4.))
+            .bg(c(PAPER_SLIP))
+            .border_1()
+            .border_color(c(INK_WOODBLOCK))
+            .p(px(2.))
+            .child(
+                div()
+                    .size_full()
+                    .border_1()
+                    .border_color(c(INK_RULE_LIGHT))
+                    .px(px(8.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(c(dot_color)))
+                            .child(status_stamp(state_label, fg_color, bg_color))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(c(INK_PRIMARY))
+                                    .child(format!(
+                                        "{}帧 · {}px",
+                                        self.stats.frames_used, self.stats.current_height
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(micro_btn(
+                                "mh-pause",
+                                if self.paused { "继续" } else { "暂停" },
+                                false,
+                                !is_finalizing,
+                                cx.listener(|this, _, _, cx| this.toggle_pause(cx)),
+                            ))
+                            .child(micro_btn(
+                                "mh-cancel",
+                                "取消",
+                                false,
+                                !is_finalizing,
+                                cx.listener(|this, _, window, cx| this.request_cancel(window, cx)),
+                            ))
+                            .child(micro_btn(
+                                "mh-finish",
+                                if is_finalizing { "拼接…" } else { "完成" },
+                                true,
+                                !is_finalizing,
+                                cx.listener(|this, _, window, cx| this.request_finish(window, cx)),
+                            )),
+                    ),
+            )
+    }
+
+    fn render_micro_vertical(&self, state: CapsuleState, cx: &mut Context<Self>) -> Div {
+        let (state_label, dot_color, fg_color, bg_color) = state.stamp();
+        let is_finalizing = self.stats.finalizing;
+        div()
+            .size_full()
+            .rounded(px(4.))
+            .bg(c(PAPER_SLIP))
+            .border_1()
+            .border_color(c(INK_WOODBLOCK))
+            .p(px(2.))
+            .child(
+                div()
+                    .size_full()
+                    .border_1()
+                    .border_color(c(INK_RULE_LIGHT))
+                    .p(px(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(c(dot_color)))
+                            .child(status_stamp(state_label, fg_color, bg_color))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.))
+                                    .text_color(c(INK_PRIMARY))
+                                    .child(format!("{}帧", self.stats.frames_used)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.))
+                                    .text_color(c(INK_PRIMARY))
+                                    .child(format!("{}px", self.stats.current_height)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(micro_btn(
+                                "mv-finish",
+                                if is_finalizing {
+                                    "拼接…"
+                                } else {
+                                    "完成成稿"
+                                },
+                                true,
+                                !is_finalizing,
+                                cx.listener(|this, _, window, cx| this.request_finish(window, cx)),
+                            ))
+                            .child(micro_btn(
+                                "mv-pause",
+                                if self.paused { "继续" } else { "暂停" },
+                                false,
+                                !is_finalizing,
+                                cx.listener(|this, _, _, cx| this.toggle_pause(cx)),
+                            ))
+                            .child(micro_btn(
+                                "mv-cancel",
+                                "取消",
+                                false,
+                                !is_finalizing,
+                                cx.listener(|this, _, window, cx| this.request_cancel(window, cx)),
+                            )),
+                    ),
+            )
+    }
+}
+
+fn micro_btn(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    primary: bool,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(2.))
+        .text_center()
+        .border_1()
+        .border_color(if primary {
+            c(CINNABAR)
+        } else {
+            c(INK_RULE_LIGHT)
+        })
+        .bg(if primary {
+            c(CINNABAR)
+        } else {
+            c(PAPER_HIGHLIGHT)
+        })
+        .font_family(FONT_SERIF)
+        .text_size(px(11.5))
+        .text_color(if primary {
+            c(PAPER_HIGHLIGHT)
+        } else {
+            c(INK_PRIMARY)
+        })
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|h| {
+                    if primary {
+                        h.opacity(0.9)
+                    } else {
+                        h.bg(c(PAPER_SPINE))
+                    }
+                })
+                .on_click(on_click)
+        })
+        .when(!enabled, |d| d.opacity(0.45))
+        .child(label)
+}
+
+/// 生成一组真实走过 `vellum-stitch::Stitcher` 的合成滚屏帧，仅单测使用。
+#[cfg(test)]
 fn build_demo_stitched_thumb() -> (Stitcher, Option<Rgb8>) {
     let w = 420usize;
     let total_h = 900usize;
@@ -909,9 +1555,67 @@ fn build_demo_stitched_thumb() -> (Stitcher, Option<Rgb8>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CapsuleState, LiveStats, NoticeTone, build_demo_stitched_thumb, derive_capsule_status,
+        Anchor, CapsuleLayout, CapsuleState, HIGHLIGHT_W, LiveStats, NoticeTone,
+        build_demo_stitched_thumb, choose_capsule_placement, derive_capsule_status, edge_rects,
         format_elapsed,
     };
+    use vellum_core::Rect;
+
+    #[test]
+    fn highlight_edges_stay_strictly_outside_selection() {
+        let sel = Rect::new(478, 268, 964, 543);
+        let edges = edge_rects(sel, (1920, 1080), HIGHLIGHT_W);
+        assert_eq!(edges.len(), 4);
+        for edge in edges {
+            assert!(!edge.intersects(&sel), "edge {edge} overlaps {sel}");
+        }
+
+        let corner = Rect::new(0, 0, 300, 200);
+        let corner_edges = edge_rects(corner, (1920, 1080), HIGHLIGHT_W);
+        assert_eq!(corner_edges.len(), 2);
+        for edge in corner_edges {
+            assert!(!edge.intersects(&corner));
+        }
+
+        let full = Rect::new(0, 0, 1920, 1080);
+        assert!(edge_rects(full, (1920, 1080), HIGHLIGHT_W).is_empty());
+    }
+
+    #[test]
+    fn capsule_placement_never_intersects_selection() {
+        // 复现用户截图中 964×543 居中的场景：应停靠右侧且支持展开。
+        let centered = Rect::new(478, 268, 964, 543);
+        let p = choose_capsule_placement(centered, (1920, 1080));
+        assert_eq!(p.layout, CapsuleLayout::Full);
+        assert!(p.can_expand);
+        assert!(!p.rect.intersects(&centered));
+
+        // 宽选区仅上下有空间：停靠下方或上方，上方使用 BOTTOM 锚点防止展开压入。
+        let wide_bottom_tight = Rect::new(80, 380, 1760, 660);
+        let p_above = choose_capsule_placement(wide_bottom_tight, (1920, 1080));
+        assert_eq!(p_above.layout, CapsuleLayout::Full);
+        assert!(p_above.anchor.contains(Anchor::BOTTOM));
+        assert!(!p_above.rect.intersects(&wide_bottom_tight));
+
+        // 仅留窄横槽 -> 紧凑横条，依然不重叠。
+        let tall_wide = Rect::new(100, 20, 1720, 960);
+        let p_mh = choose_capsule_placement(tall_wide, (1920, 1080));
+        assert_eq!(p_mh.layout, CapsuleLayout::MicroHorizontal);
+        assert!(!p_mh.rect.intersects(&tall_wide));
+
+        // 仅留窄竖槽 -> 紧凑竖条，依然不重叠。
+        let full_h = Rect::new(150, 0, 1720, 1080);
+        let p_mv = choose_capsule_placement(full_h, (1920, 1080));
+        assert_eq!(p_mv.layout, CapsuleLayout::MicroVertical);
+        assert!(!p_mv.rect.intersects(&full_h));
+
+        // 全屏 -> Hidden，绝不盖住画面。
+        let full = Rect::new(0, 0, 1920, 1080);
+        assert_eq!(
+            choose_capsule_placement(full, (1920, 1080)).layout,
+            CapsuleLayout::Hidden
+        );
+    }
 
     #[test]
     fn elapsed_timer_formats_mm_ss() {

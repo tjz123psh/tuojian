@@ -10,33 +10,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-/// Legacy GTK4 screenshot UI (retained for unmigrated shortcuts/recovery and A/B fallback).
+/// Companion host for XDG GlobalShortcuts and private image recovery.
 pub const UI_BINARY: &str = "vellum-ui";
 
-/// New GPUI Xuan Paper screenshot UI (default for all migrated interactive flows).
+/// GPUI Xuan Paper screenshot UI (used for all interactive capture/editor flows).
 pub const GPUI_BINARY: &str = "vellum-gpui";
 
 /// Tray icon process.
 pub const TRAY_BINARY: &str = "vellum-tray";
 
-/// Selects the active frontend for migrated interactive commands.
-/// Defaults to `vellum-gpui` whenever installed alongside `vellum` or on `PATH`;
-/// set `VELLUM_UI_BACKEND=gtk` to fall back to legacy `vellum-ui`.
+/// Returns the active frontend for interactive capture, preview, pin, OCR/translate and panel flows.
 pub fn active_ui_binary() -> &'static str {
-    select_ui_binary(
-        std::env::var("VELLUM_UI_BACKEND").ok().as_deref(),
-        locate(GPUI_BINARY).is_some(),
-    )
-}
-
-fn select_ui_binary(env_override: Option<&str>, has_gpui: bool) -> &'static str {
-    if env_override.is_some_and(|v| v.eq_ignore_ascii_case("gtk")) {
-        UI_BINARY
-    } else if has_gpui {
-        GPUI_BINARY
-    } else {
-        UI_BINARY
-    }
+    GPUI_BINARY
 }
 
 /// Look next to the running executable first so a build tree or a staged
@@ -147,11 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn active_ui_defaults_to_gpui_when_present_and_respects_gtk_override() {
-        assert_eq!(select_ui_binary(None, true), GPUI_BINARY);
-        assert_eq!(select_ui_binary(None, false), UI_BINARY);
-        assert_eq!(select_ui_binary(Some("gtk"), true), UI_BINARY);
-        assert_eq!(select_ui_binary(Some("GTK"), true), UI_BINARY);
-        assert_eq!(select_ui_binary(Some("gpui"), true), GPUI_BINARY);
+    fn active_ui_routes_to_gpui() {
+        assert_eq!(active_ui_binary(), GPUI_BINARY);
     }
 }

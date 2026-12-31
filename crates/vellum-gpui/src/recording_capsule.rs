@@ -93,6 +93,7 @@ pub struct CapsuleProps {
     pub notice: SharedString,
     pub notice_tone: NoticeTone,
     pub preview_expanded: bool,
+    pub preview_allowed: bool,
     pub preview_tex: Option<Arc<RenderImage>>,
     pub preview_caption: SharedString,
     pub finish_enabled: bool,
@@ -169,39 +170,41 @@ pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl
                                 .child(props.region_label),
                         ),
                 )
-                .child(
-                    div()
-                        .id("capsule-preview-toggle")
-                        .cursor_pointer()
-                        .px(px(8.))
-                        .py(px(2.5))
-                        .rounded(px(1.5))
-                        .border_1()
-                        .border_color(if props.preview_expanded {
-                            c(CINNABAR)
-                        } else {
-                            c(INK_RULE_LIGHT)
-                        })
-                        .bg(if props.preview_expanded {
-                            c(SEAL_WASH)
-                        } else {
-                            c(PAPER_HIGHLIGHT)
-                        })
-                        .hover(|h| h.bg(c(PAPER_SPINE)))
-                        .on_click(actions.on_toggle_preview)
-                        .font_family(FONT_SERIF)
-                        .text_size(px(11.5))
-                        .text_color(if props.preview_expanded {
-                            c(CINNABAR)
-                        } else {
-                            c(INK_SECONDARY)
-                        })
-                        .child(if props.preview_expanded {
-                            "收卷"
-                        } else {
-                            "览卷"
-                        }),
-                ),
+                .when(props.preview_allowed, |row| {
+                    row.child(
+                        div()
+                            .id("capsule-preview-toggle")
+                            .cursor_pointer()
+                            .px(px(8.))
+                            .py(px(2.5))
+                            .rounded(px(1.5))
+                            .border_1()
+                            .border_color(if props.preview_expanded {
+                                c(CINNABAR)
+                            } else {
+                                c(INK_RULE_LIGHT)
+                            })
+                            .bg(if props.preview_expanded {
+                                c(SEAL_WASH)
+                            } else {
+                                c(PAPER_HIGHLIGHT)
+                            })
+                            .hover(|h| h.bg(c(PAPER_SPINE)))
+                            .on_click(actions.on_toggle_preview)
+                            .font_family(FONT_SERIF)
+                            .text_size(px(11.5))
+                            .text_color(if props.preview_expanded {
+                                c(CINNABAR)
+                            } else {
+                                c(INK_SECONDARY)
+                            })
+                            .child(if props.preview_expanded {
+                                "收卷"
+                            } else {
+                                "览卷"
+                            }),
+                    )
+                }),
         )
         // 四格乌丝账格（帧数 / 累计高 / 增量 / 耗时）
         .child(

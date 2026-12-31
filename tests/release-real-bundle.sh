@@ -70,4 +70,4 @@ for rel in ['applications/ai.vellum.desktop','applications/ai.vellum-panel.deskt
     assert not os.path.lexists(pathlib.Path(sys.argv[6])/rel),rel
 PY
 sha256sum -c "$TMP/before"
-echo 'real bundle: pending install, four binary identities, instance defaults and uninstall all verified; user data unchanged'
+echo 'real bundle: pending install, five binary identities, instance defaults and uninstall all verified; user data unchanged'

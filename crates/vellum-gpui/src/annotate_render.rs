@@ -30,13 +30,11 @@ fn text_engine() -> &'static Mutex<TextEngine> {
     })
 }
 
-/// 渲染完整画面（底图 + 全部标注 + 可选进行中草稿）到 `tiny_skia::Pixmap`（RGBA 预乘）。
-pub fn render_pixmap(base: &Rgb8, items: &[Annotation], draft: Option<&Annotation>) -> Pixmap {
+/// 从原始底图构建可增量叠加标注的 `tiny_skia::Pixmap`（RGBA 预乘）。
+pub fn pixmap_from_base(base: &Rgb8) -> Pixmap {
     let w = base.width as u32;
     let h = base.height as u32;
     let mut pixmap = Pixmap::new(w, h).expect("valid screenshot dimensions");
-
-    // 拷贝原始底图（不透明 RGBA）
     let dst = pixmap.data_mut();
     for y in 0..base.height {
         let srow = base.row(y);
@@ -50,21 +48,16 @@ pub fn render_pixmap(base: &Rgb8, items: &[Annotation], draft: Option<&Annotatio
             drow[di + 3] = 255;
         }
     }
-
-    for item in items.iter().chain(draft) {
-        draw_annotation(&mut pixmap, base, item);
-    }
-
     pixmap
 }
 
-/// 渲染到 BGRA `RenderImage` 供 GPUI GPU 直接上屏（预览与导出 100% 逐像素一致）。
-pub fn render_to_gpui(
-    base: &Rgb8,
-    items: &[Annotation],
-    draft: Option<&Annotation>,
-) -> Arc<RenderImage> {
-    let pixmap = render_pixmap(base, items, draft);
+/// 将单条标注增量绘制到已有 `Pixmap` 上（马赛克/模糊仍从原始未标注 `base` 采样）。
+pub fn draw_annotation_onto(pixmap: &mut Pixmap, base: &Rgb8, item: &Annotation) {
+    draw_annotation(pixmap, base, item);
+}
+
+/// 将 `Pixmap` 转为 GPUI BGRA `RenderImage`。
+pub fn pixmap_to_gpui(pixmap: &Pixmap) -> Arc<RenderImage> {
     let w = pixmap.width();
     let h = pixmap.height();
     let src = pixmap.data();
@@ -77,6 +70,51 @@ pub fn render_to_gpui(
     }
     let img = RgbaImage::from_raw(w, h, bgra).expect("bgra buffer size matches");
     Arc::new(RenderImage::new(vec![Frame::new(img)]))
+}
+
+/// 仅对马赛克/模糊草稿渲染脏矩形补丁纹理，避免拖拽时重建整张全屏纹理。
+pub fn render_effect_patch(base: &Rgb8, item: &Annotation) -> Option<(Rect, Arc<RenderImage>)> {
+    let (raw_rect, is_mosaic, param) = match item {
+        Annotation::Mosaic { rect, block } => (*rect, true, (*block).max(4)),
+        Annotation::Blur { rect, radius } => (*rect, false, (*radius).clamp(2, 24)),
+        _ => return None,
+    };
+    let r = raw_rect
+        .normalized()
+        .clamp_to(base.width as i32, base.height as i32);
+    if !r.valid() {
+        return None;
+    }
+    let rw = r.w as usize;
+    let rh = r.h as usize;
+    let x0 = r.x as usize;
+    let y0 = r.y as usize;
+    let mut patch_base = Rgb8::new(rw, rh);
+    for dy in 0..rh {
+        let srow = base.row(y0 + dy);
+        patch_base
+            .row_mut(dy)
+            .copy_from_slice(&srow[x0 * 3..(x0 + rw) * 3]);
+    }
+    let mut pixmap = pixmap_from_base(&patch_base);
+    let local = Rect::new(0, 0, r.w, r.h);
+    if is_mosaic {
+        apply_mosaic(&mut pixmap, &patch_base, local, param);
+    } else {
+        apply_blur(&mut pixmap, &patch_base, local, param);
+    }
+    Some((r, pixmap_to_gpui(&pixmap)))
+}
+
+/// 渲染完整画面（底图 + 全部标注 + 可选进行中草稿）到 `tiny_skia::Pixmap`（RGBA 预乘）。
+pub fn render_pixmap(base: &Rgb8, items: &[Annotation], draft: Option<&Annotation>) -> Pixmap {
+    let mut pixmap = pixmap_from_base(base);
+
+    for item in items.iter().chain(draft) {
+        draw_annotation(&mut pixmap, base, item);
+    }
+
+    pixmap
 }
 
 /// 裁剪并导出为 `vellum_core::Rgb8`（用于保存 PNG、复制剪贴板、OCR 与钉图）。
@@ -227,7 +265,7 @@ fn draw_arrow(pixmap: &mut Pixmap, start: (f32, f32), end: (f32, f32), color: u3
     }
     let ux = dx / len;
     let uy = dy / len;
-    let head_len = (width * 4.2).clamp(12.0, len * 0.65);
+    let head_len = (width * 4.2).max(12.0).min(len * 0.65);
     let head_half_w = head_len * 0.42;
 
     let shaft_end = (end.0 - ux * head_len * 0.72, end.1 - uy * head_len * 0.72);
@@ -587,7 +625,7 @@ fn apply_mosaic(pixmap: &mut Pixmap, base: &Rgb8, rect: Rect, block: usize) {
     }
 }
 
-/// 从原始底图采样做两遍可分离盒式模糊（绝不读取已标注层）。
+/// 从原始底图采样做两遍可分离 `O(W×H)` 滑动窗口盒式模糊（绝不读取已标注层）。
 fn apply_blur(pixmap: &mut Pixmap, base: &Rgb8, rect: Rect, radius: usize) {
     let r = rect
         .normalized()
@@ -609,42 +647,73 @@ fn apply_blur(pixmap: &mut Pixmap, base: &Rgb8, rect: Rect, radius: usize) {
     let mut tmp = vec![0u8; buf.len()];
 
     for _ in 0..2 {
-        // 横向
+        // 横向滑动窗口
+        let init_x = (radius + 1).min(rw);
         for y in 0..rh {
+            let row_off = y * rw * 3;
+            let mut sum = [0u32; 3];
+            for k in 0..init_x {
+                let i = row_off + k * 3;
+                sum[0] += buf[i] as u32;
+                sum[1] += buf[i + 1] as u32;
+                sum[2] += buf[i + 2] as u32;
+            }
             for x in 0..rw {
                 let lo = x.saturating_sub(radius);
                 let hi = (x + radius + 1).min(rw);
-                let mut sum = [0u32; 3];
-                for k in lo..hi {
-                    let i = (y * rw + k) * 3;
-                    sum[0] += buf[i] as u32;
-                    sum[1] += buf[i + 1] as u32;
-                    sum[2] += buf[i + 2] as u32;
-                }
                 let cnt = (hi - lo) as u32;
-                let di = (y * rw + x) * 3;
+                let di = row_off + x * 3;
                 tmp[di] = (sum[0] / cnt) as u8;
                 tmp[di + 1] = (sum[1] / cnt) as u8;
                 tmp[di + 2] = (sum[2] / cnt) as u8;
+
+                if x >= radius {
+                    let si = row_off + lo * 3;
+                    sum[0] -= buf[si] as u32;
+                    sum[1] -= buf[si + 1] as u32;
+                    sum[2] -= buf[si + 2] as u32;
+                }
+                let next_hi = x + radius + 1;
+                if next_hi < rw {
+                    let si = row_off + next_hi * 3;
+                    sum[0] += buf[si] as u32;
+                    sum[1] += buf[si + 1] as u32;
+                    sum[2] += buf[si + 2] as u32;
+                }
             }
         }
-        // 纵向
-        for y in 0..rh {
-            let lo = y.saturating_sub(radius);
-            let hi = (y + radius + 1).min(rh);
-            let cnt = (hi - lo) as u32;
-            for x in 0..rw {
-                let mut sum = [0u32; 3];
-                for k in lo..hi {
-                    let i = (k * rw + x) * 3;
-                    sum[0] += tmp[i] as u32;
-                    sum[1] += tmp[i + 1] as u32;
-                    sum[2] += tmp[i + 2] as u32;
-                }
+        // 纵向滑动窗口
+        let init_y = (radius + 1).min(rh);
+        for x in 0..rw {
+            let mut sum = [0u32; 3];
+            for k in 0..init_y {
+                let i = (k * rw + x) * 3;
+                sum[0] += tmp[i] as u32;
+                sum[1] += tmp[i + 1] as u32;
+                sum[2] += tmp[i + 2] as u32;
+            }
+            for y in 0..rh {
+                let lo = y.saturating_sub(radius);
+                let hi = (y + radius + 1).min(rh);
+                let cnt = (hi - lo) as u32;
                 let di = (y * rw + x) * 3;
                 buf[di] = (sum[0] / cnt) as u8;
                 buf[di + 1] = (sum[1] / cnt) as u8;
                 buf[di + 2] = (sum[2] / cnt) as u8;
+
+                if y >= radius {
+                    let si = (lo * rw + x) * 3;
+                    sum[0] -= tmp[si] as u32;
+                    sum[1] -= tmp[si + 1] as u32;
+                    sum[2] -= tmp[si + 2] as u32;
+                }
+                let next_hi = y + radius + 1;
+                if next_hi < rh {
+                    let si = (next_hi * rw + x) * 3;
+                    sum[0] += tmp[si] as u32;
+                    sum[1] += tmp[si + 1] as u32;
+                    sum[2] += tmp[si + 2] as u32;
+                }
             }
         }
     }
@@ -750,6 +819,26 @@ mod tests {
             for x in 8..32 {
                 assert_eq!(out_mosaic.pixel(x, y), [200, 200, 200]);
                 assert_eq!(out_blur.pixel(x, y), [200, 200, 200]);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_short_drags_never_panic() {
+        let base = patterned_base(64, 64);
+        for len in [0.0f32, 0.5, 1.9, 2.0, 2.8, 5.0, 10.0, 18.4, 18.5, 40.0] {
+            for width in [1.0f32, 3.0, 8.0, 24.0] {
+                let pm = render_pixmap(
+                    &base,
+                    &[Annotation::Arrow {
+                        start: (10.0, 10.0),
+                        end: (10.0 + len, 10.0),
+                        color: 0xB23526,
+                        width,
+                    }],
+                    None,
+                );
+                assert_eq!((pm.width(), pm.height()), (64, 64));
             }
         }
     }
