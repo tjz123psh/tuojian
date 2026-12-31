@@ -22,18 +22,19 @@
 | [发布格式](<RELEASE_FORMAT.md>) | 版本清单、来源证明与安装事务 |
 | [原始需求契约](<../ARCHITECTURE.md>) | 重构背景；与现实现冲突时以代码和 DESIGN 为准 |
 
-## 兼容性与阶段验收
+## 历史归档（0.3.x）
 
-以下是有特定环境和时间范围的记录，不代表所有设备或后续版本均已实测。0.3.0 起 Hyprland 后端已移除；下面若出现 Hyprland/早期阶段的验收内容，只用于追溯，不代表当前支持。保留原路径，不为归类而打断已有链接。
+以下是有特定环境和时间范围的旧版记录，仅用于追溯，不代表当前 `0.4.0` GPUI 实现或支持范围：
 
-- [原生采集与背景模糊](<NATIVE_CAPTURE_AND_BLUR.md>)
-- [快捷键兼容性与高速滚动](<SHORTCUTS_AND_SPEED.md>)
-- [长截图可靠性复查](<REFINEMENT_REVIEW.md>)
-- [产品检查记录](<PRODUCT_REVIEW.md>)
-- [紧凑界面与功能检查](<COMPACT_UI_AND_FEATURE_AUDIT.md>)
-- [第一阶段可靠性修复](<RELIABILITY_PHASE1.md>)
-- [第二阶段会话编辑与输出](<WORKFLOW_PHASE2.md>)
-- [第三阶段交付记录](<DELIVERY_PHASE3.md>)
-- [产品执行计划](<PRODUCT_EXECUTION_PLAN.md>)
+- [原生采集与背景模糊](<archive/NATIVE_CAPTURE_AND_BLUR.md>)
+- [快捷键兼容性与高速滚动](<archive/SHORTCUTS_AND_SPEED.md>)
+- [长截图可靠性复查](<archive/REFINEMENT_REVIEW.md>)
+- [产品检查记录](<archive/PRODUCT_REVIEW.md>)
+- [紧凑界面与功能检查](<archive/COMPACT_UI_AND_FEATURE_AUDIT.md>)
+- [第一阶段可靠性修复](<archive/RELIABILITY_PHASE1.md>)
+- [第二阶段会话编辑与输出](<archive/WORKFLOW_PHASE2.md>)
+- [第三阶段交付记录](<archive/DELIVERY_PHASE3.md>)
+- [产品执行计划](<archive/PRODUCT_EXECUTION_PLAN.md>)
+- [结果打开验证](<archive/RESULT_OPENING.md>)
 
-[screenshots](<screenshots/>) 保存文档和验收所需的界面素材，不是可随手删除的截图缓存。
+[archive/screenshots](<archive/screenshots/>) 保存历史验收文档引用的旧版界面素材。

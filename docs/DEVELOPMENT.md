@@ -89,4 +89,4 @@ TUOJIAN_SOURCE_REF=<40位提交SHA> bash install-remote.sh
 
 只有包含版本化安装器的提交才会运行；临时源码会清理，安装版本保存在用户级版本根。该开发通道不代替正式二进制发行包。
 
-详情见[发布格式](RELEASE_FORMAT.md)与[连续执行计划](PRODUCT_EXECUTION_PLAN.md)。
+详情见[发布格式](RELEASE_FORMAT.md)与[历史执行计划](archive/PRODUCT_EXECUTION_PLAN.md)。
