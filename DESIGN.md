@@ -11,10 +11,10 @@
 
 | 二进制 | UI 框架 | 角色 |
 | --- | --- | --- |
-| `tuojianctl` | 无 | 快捷键唯一入口。手工解析 argv，只认 `region`/`long`/`pin-last`，发一条 JSON 到 socket 就退出 |
-| `tuojian` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release` |
-| `tuojian-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、平滑缩放钉图、「展卷」查看器、OCR/翻译结果窗、设置工作台 |
-| `tuojian-tray` | 无（`ksni`） | 托盘图标与 DBusMenu（由桌面壳按系统主题渲染） |
+| `tuojianctl` | 无 | 快捷键唯一入口。手工解析 argv，认 `region`/`long`/`record`/`pin-last`，发一条 JSON 到 socket 就退出 |
+| `tuojian` | 无 | 完整 CLI（含 `daemon` 子命令）。`status`/`doctor`/`logs`/`restart`/`shortcuts`/`tray`/`release`/`record` |
+| `tuojian-gpui` | GPUI (`gpui 0.3.0`) | 默认交互前端：区域截图覆盖层（原生 `LayerShell` + 全屏回退）、7 组分类标注、长截图外置边框与控制笺、无控制笺区域录屏（仅外置边框；全屏录屏直接走无窗口阻塞循环）、平滑缩放钉图、「展卷」查看器与内联标注、OCR/翻译结果窗、5 标签设置工作台 |
+| `tuojian-tray` | 无（`ksni`） | 托盘图标与精简分组 DBusMenu（由桌面壳按系统主题渲染，录屏中原地切换「停止录屏 / 取消录屏」） |
 | `tuojian-ui` | 仅 `gio`/`glib`（无 GTK） | 精简伴生进程（旧 GTK 界面与 `gtk4` 依赖已于 `0.4.0` 完全移除）：承担 `shortcuts-service`、`shortcuts-control` 与 `recover-*`（`recover-image` 经 `execv` 交给 `tuojian-gpui preview-file`） |
 
 **为什么不做成一个二进制**：快捷键客户端 `tuojianctl` 不链接 GPUI/Vulkan/GTK/clap/regex，仅数毫秒即可把 JSON 投递给常驻守护进程。
@@ -36,17 +36,17 @@ tuojian 使用独立且稳定的命名空间：socket/lock 在 `$XDG_RUNTIME_DIR
 8 个 workspace 成员。切分依据是「能不能在没有图形会话的情况下测试」。
 
 ```
-tuojian-core    无 UI 地基：Rgb8、Rect、config、paths、grim 封装、剪贴板、通知、带超时的子进程、WM 能力抽象（platform.rs / compositor/）
+tuojian-core    无 UI 地基：Rgb8、Rect、config、paths、grim 封装、gpu-screen-recorder 录屏会话、剪贴板、通知、带超时的子进程、WM 能力抽象（platform.rs / compositor/）
 tuojian-stitch  长截图算法。纯计算，无 IO 无 UI，可在 CI 里跑合成回归
 tuojian-text    OCR + 翻译。纯计算 + HTTP/子进程，无 UI
-tuojian-ipc     协议 + 客户端 + 守护进程。无 UI
+tuojian-ipc     协议 + 客户端 + 守护进程（含 SIGUSR1 结束 / SIGUSR2 取消与 HandoffRecord/HandoffLong）。无 UI
 tuojian-cli     `tuojian` / `tuojianctl` 两个 bin + doctor + 快捷键管理 + 版本发布管理器
-tuojian-gpui    GPUI「古籍笺纸 · 乌丝栏」前端 + tiny-skia/cosmic-text 标注渲染 + 通用摄录控制笺
+tuojian-gpui    GPUI「古籍笺纸 · 乌丝栏」前端 + tiny-skia/cosmic-text 标注渲染 + 持久 screencopy + 无控制笺录屏宿主
 tuojian-ui      精简伴生宿主（仅 portal_shortcuts / handoff，无 GTK 窗口）
 tuojian-tray    托盘，只依赖 core + ipc + ksni
 ```
 
-`tuojian-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
+`tuojian-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`record` 移除悬浮控制笺以避免入镜，全屏模式在启动 GPUI 前直接进入无窗口阻塞循环，区域模式仅保留外置 4px 穿透边框（经 `overlay_dock` 共享）；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
 
 > 下文 §3 起保留 `0.3.x` GTK4/Cairo 实现期的技术笔记供历史追溯；涉及前端 UI 与 `tuojian-ui` 的当前实现以本节及 `crates/tuojian-gpui/` 为准；历史版本名为 `vellum`。
 

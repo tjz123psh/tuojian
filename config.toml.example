@@ -40,3 +40,17 @@ api_timeout_s = 60
 poll_ms = 0
 min_shift_px = 4
 max_diff = 9.0
+
+[record]
+# 留空默认保存到 ~/Videos/录屏
+output_dir = ""
+fps = 60
+# h264 | hevc | av1 | vp9
+codec = "h264"
+# medium | high | very_high | ultra
+quality = "very_high"
+# mp4 | mkv | webm
+container = "mp4"
+# off | system | mic | both（默认开启系统声音）
+audio = "system"
+cursor = true

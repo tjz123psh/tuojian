@@ -1,28 +1,32 @@
 # Changelog
 
-All notable changes to vellum are documented here. The Rust rewrite starts a new version series rather than continuing the retired Python implementation's releases.
+All notable changes to tuojian (formerly vellum) are documented here. The Rust rewrite starts a new version series rather than continuing the retired Python implementation's releases.
 
 ## [0.4.0] - 2026-12-31
 
 > 项目与仓库自本版本起由 `vellum` / `tjz123psh/-Screenshot-Tool` 全量更名为 **`tuojian`（拓笺）** / `tjz123psh/tuojian`（crate、二进制、systemd 单元、DBus/桌面 ID、XDG 配置/状态路径与 `TUOJIAN_*` 环境变量同步迁移）。
 
 ### Added
-- New GPUI frontend (`crates/vellum-gpui`, `gpui =0.3.0` / `gpui-kit =1.2.0`) featuring the single **「古籍笺纸 · 乌丝栏」** Xuan Paper design language (procedural bamboo-laid paper texture, double-rule ink borders, cinnabar seals, zero frosted glass).
-- Native `zwlr_layer_shell_v1` `Overlay` region capture (with fullscreen fallback), parallel `grim` startup prefetch, and capability-based platform abstractions in `vellum-core::platform` (`WindowControl`, `CaptureBackend`, `ShortcutProvider`).
+- New GPUI frontend (`crates/tuojian-gpui`, `gpui =0.3.0` / `gpui-kit =1.2.0`) featuring the single **「古籍笺纸 · 乌丝栏」** Xuan Paper design language (procedural bamboo-laid paper texture, double-rule ink borders, cinnabar seals, zero frosted glass).
+- Native `zwlr_layer_shell_v1` `Overlay` region capture (with fullscreen fallback), parallel `grim` startup prefetch, and capability-based platform abstractions in `tuojian-core::platform` (`WindowControl`, `CaptureBackend`, `ShortcutProvider`).
 - Pure Rust annotation engine (`tiny-skia =0.12.0` + `cosmic-text =0.19.0`) shared by preview and export, with exact-pixel `Opaque` redaction, base-only `Mosaic`/`Blur`, sliding-window `O(W×H)` box blur, incremental `committed_pixmap`, `window.drop_image` atlas cleanup, and GPU `canvas`/`div` live draft previews.
 - 7-category grouped annotation toolbar (`选区 / 笔迹 / 线条 / 形状 / 标记 / 脱敏 / 取色`) with remembered sub-tools and `1`–`7` repeat-to-cycle shortcuts.
-- Click-through 4px outer long-shot border strips (`vellum-longshot-highlight`) and non-overlapping Xuan Paper control capsule (`vellum-longshot-panel`) with collapsible live tail preview and shared `CaptureMode::Video` capsule skeleton for future recording.
-- Automatic active integrated Vulkan ICD selection when an NVIDIA dGPU is `suspended` and no explicit `VK_*` env override is set, cutting idle-to-overlay latency on hybrid laptops from ~1.96s to ~64–85ms.
-- Five-binary release integration (`vellum`, `vellumctl`, `vellum-gpui`, `vellum-tray`, `vellum-ui`) across `release_paths`, `release_services`, `package_release.py`, `install-release.sh`, CI, and release workflows.
+- Persistent `zwlr_screencopy_manager_v1` long-shot capture (with `grim` fallback and bounded backpressure queue), bidirectional/whitespace stitching improvements, 4px click-through outer border strips (`tuojian-longshot-highlight`), non-overlapping Xuan Paper control capsule (`tuojian-longshot-panel`) with live viewport preview and position rail, and inline annotation editing inside the `展卷` viewer.
+- Native screen recording backed solely by `gpu-screen-recorder` (no `wf-recorder` fallback): default `~/Videos/录屏` output, default `system` audio (`default_output`), even-dimension region alignment, no floating control capsule (headless blocking loop for fullscreen; 4px outer border strips only for region), `SIGUSR1` stop-and-save / `SIGUSR2` (`tuojian record --cancel`) discard, `[record]` config & 5th workbench tab (`卷伍 · 录屏`), and optional `recorder` check in `tuojian doctor`.
+- Daemon lifecycle handoff (`HandoffRecord` / `HandoffLong` over `TUOJIAN_CAPTURE_RELEASE_FD`) so starting recording or long-shot from the screenshot toolbar keeps tray status and `SIGUSR1`/`SIGUSR2` signals synchronized.
+- Automatic active integrated Vulkan ICD selection when an NVIDIA dGPU is `suspended` and no explicit `VK_*` env override is set, cutting idle-to-overlay latency on hybrid laptops from ~1.96s to ~50–85ms.
+- Five-binary release integration (`tuojian`, `tuojianctl`, `tuojian-gpui`, `tuojian-tray`, `tuojian-ui`) across `release_paths`, `release_services`, `package_release.py`, `install-release.sh`, CI, and release workflows.
 
 ### Changed
-- Default all interactive commands (`panel`, `region`, `long`, `pin-last`, `pin-file`, `preview`, `text-file`, `debug-capture`) unconditionally to `vellum-gpui`.
+- Default all interactive commands (`panel`, `region`, `long`, `record`, `pin-last`, `pin-file`, `preview`, `text-file`, `debug-capture`) to `tuojian-gpui`.
 - Pin windows bypass `Root`/`WindowBorder` shadow padding and smoothly ease window size on plain scroll wheel (`125Hz` exponential smoothing, `0` resets to `100%`).
-- Long-shot completion always opens the `展卷` preview window so results and warnings remain immediately accessible.
+- Long-shot completion always opens the `展卷` preview window with inline editing (replacing the OCR button).
+- Region selection toolbar now appears only in capture mode after mouse release (never during dragging or during long-shot / recording region selection); fixed re-entrant window close on `region` → `record` handoff so the overlay closes immediately.
+- Reorganized `tuojian-tray` menu: removed the top read-only version/build rows, grouped actions into capture / record / workbench & preferences / diagnostics / quit, swapped `停止录屏` / `取消录屏` in place inside the record group while recording, and refreshed daemon status in `menu_about_to_show()` with faster polling.
 - Fixed short-drag arrow panic (`(width * 4.2).clamp(12.0, len * 0.65)` when `len < 18.46px`).
 
 ### Removed
-- Removed 44 legacy GTK UI files from `crates/vellum-ui/src/`, `tests/kde-pin-regression.py`, the `VELLUM_UI_BACKEND=gtk` override, runtime `--demo` flags, and 9 unused workspace dependencies (`cairo`, `gdk4`, `gtk4-layer-shell`, `memmap2`, `pango`, `pangocairo`, `wayland-client`, `wayland-protocols`, `wayland-protocols-wlr`). `vellum-ui` is retained solely as a slim (`~802 KB`) companion binary for `shortcuts-service`, `shortcuts-control`, and `recover-*`.
+- Completely removed `gtk4` / `gtk4-layer-shell` dependencies and 44 legacy GTK UI files from `crates/tuojian-ui/src/`, `tests/kde-pin-regression.py`, the `gtk` UI backend override, runtime `--demo` flags, and unused workspace dependencies. `tuojian-ui` now links only `gio`/`glib` as a slim (`~689 KB` release) companion binary for `shortcuts-service`, `shortcuts-control`, and `recover-*`.
 
 ## [0.3.8] - 2026-11-14
 
