@@ -36,7 +36,7 @@ impl CaptureMode {
     pub fn header_subtitle(self) -> &'static str {
         match self {
             Self::Longshot => "长图拼接 · 乌丝控制笺",
-            Self::Video => "控制笺预留",
+            Self::Video => "硬件编码 · 乌丝控制笺",
         }
     }
 }
@@ -54,11 +54,11 @@ impl CapsuleState {
     pub fn stamp(self) -> (&'static str, u32, u32, u32) {
         // (标签, 印色, 文字色, 淡底色)
         match self {
-            Self::Waiting => ("待滚动", INDIGO, INDIGO, INDIGO_WASH),
-            Self::Recording => ("采集中", CINNABAR, CINNABAR, SEAL_WASH),
+            Self::Waiting => ("待开始", INDIGO, INDIGO, INDIGO_WASH),
+            Self::Recording => ("录制中", CINNABAR, CINNABAR, SEAL_WASH),
             Self::Paused => ("已暂停", OCHRE, OCHRE, OCHRE_WASH),
-            Self::Finalizing => ("收尾拼接", JADE, JADE, JADE_WASH),
-            Self::Warning => ("需放慢", OCHRE, OCHRE, OCHRE_WASH),
+            Self::Finalizing => ("收尾保存", JADE, JADE, JADE_WASH),
+            Self::Warning => ("需留意", OCHRE, OCHRE, OCHRE_WASH),
         }
     }
 }
@@ -85,6 +85,13 @@ pub struct CapsuleActions {
     pub on_finish: CapsuleHandler,
 }
 
+pub struct CapsuleAuxAction {
+    pub label: SharedString,
+    pub active: bool,
+    pub enabled: bool,
+    pub on_click: CapsuleHandler,
+}
+
 pub struct CapsuleProps {
     pub mode: CaptureMode,
     pub region_label: SharedString,
@@ -99,8 +106,13 @@ pub struct CapsuleProps {
     /// Normalized `(start, end)` within `0.0..=1.0` showing where the current
     /// viewport sits inside the accumulated long-shot canvas.
     pub preview_position: Option<(f32, f32)>,
+    pub aux_action: Option<CapsuleAuxAction>,
     pub finish_enabled: bool,
+    pub finish_label: SharedString,
     pub pause_enabled: bool,
+    /// When `false`, the secondary button is omitted (e.g. Video Batch 1: 开始/取消/停止).
+    pub show_pause: bool,
+    pub pause_label: SharedString,
 }
 
 pub fn format_elapsed(total_secs: u64) -> String {
@@ -125,7 +137,6 @@ pub fn render_capsule_window(
 /// 渲染控制笺内部主体（置于 `wusilan_window_shell` 中）。
 pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl IntoElement {
     let (state_label, dot_color, fg_color, bg_color) = props.state.stamp();
-    let is_paused = props.state == CapsuleState::Paused;
     let is_finalizing = props.state == CapsuleState::Finalizing;
     let (notice_fg, notice_bg, notice_border) = match props.notice_tone {
         NoticeTone::Normal => (INK_SECONDARY, PAPER_SPINE, INK_RULE_LIGHT),
@@ -206,6 +217,40 @@ pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl
                             } else {
                                 "览卷"
                             }),
+                    )
+                })
+                .when_some(props.aux_action, |row, aux| {
+                    row.child(
+                        div()
+                            .id("capsule-aux-action")
+                            .px(px(8.))
+                            .py(px(2.5))
+                            .rounded(px(1.5))
+                            .border_1()
+                            .border_color(if aux.active {
+                                c(CINNABAR)
+                            } else {
+                                c(INK_RULE_LIGHT)
+                            })
+                            .bg(if aux.active {
+                                c(SEAL_WASH)
+                            } else {
+                                c(PAPER_HIGHLIGHT)
+                            })
+                            .font_family(FONT_SERIF)
+                            .text_size(px(11.5))
+                            .text_color(if aux.active {
+                                c(CINNABAR)
+                            } else {
+                                c(INK_SECONDARY)
+                            })
+                            .when(aux.enabled, |d| {
+                                d.cursor_pointer()
+                                    .hover(|h| h.bg(c(PAPER_SPINE)))
+                                    .on_click(aux.on_click)
+                            })
+                            .when(!aux.enabled, |d| d.opacity(0.6))
+                            .child(aux.label),
                     )
                 }),
         )
@@ -372,18 +417,20 @@ pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl
                         .flex_row()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .when(!(props.pause_enabled && !is_finalizing), |d| {
-                                    d.opacity(0.45)
-                                })
-                                .child(carved_button(
-                                    "capsule-pause",
-                                    if is_paused { "继续" } else { "暂停" },
-                                    SlipButtonKind::PaperSecondary,
-                                    actions.on_toggle_pause,
-                                )),
-                        )
+                        .when(props.show_pause, |row| {
+                            row.child(
+                                div()
+                                    .when(!(props.pause_enabled && !is_finalizing), |d| {
+                                        d.opacity(0.45)
+                                    })
+                                    .child(carved_button(
+                                        "capsule-pause",
+                                        props.pause_label,
+                                        SlipButtonKind::PaperSecondary,
+                                        actions.on_toggle_pause,
+                                    )),
+                            )
+                        })
                         .child(div().when(is_finalizing, |d| d.opacity(0.45)).child(
                             carved_button(
                                 "capsule-cancel",
@@ -400,11 +447,7 @@ pub fn render_capsule_body(props: CapsuleProps, actions: CapsuleActions) -> impl
                         })
                         .child(carved_button(
                             "capsule-finish",
-                            if is_finalizing {
-                                "拼接中…"
-                            } else {
-                                "完成成稿"
-                            },
+                            props.finish_label,
                             SlipButtonKind::SealPrimary,
                             actions.on_finish,
                         )),

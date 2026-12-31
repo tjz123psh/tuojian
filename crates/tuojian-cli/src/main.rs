@@ -64,6 +64,21 @@ enum Command {
         #[arg(long, hide = true)]
         longshot_trace_session: Option<String>,
     },
+    /// 录屏（使用 gpu-screen-recorder，再按一次快捷键可优雅停止保存）
+    Record {
+        /// 直接全屏录制（默认先框选区域）
+        #[arg(long)]
+        fullscreen: bool,
+        /// 覆盖默认音频模式：off | system | mic | both
+        #[arg(long)]
+        audio: Option<String>,
+        /// 兼容旧参数：当前已默认立即开始录制
+        #[arg(long)]
+        immediate: bool,
+        /// 取消当前正在进行的录屏并丢弃临时文件
+        #[arg(long)]
+        cancel: bool,
+    },
     /// 把剪贴板里的图片钉到屏幕上
     PinLast,
     /// 托盘图标
@@ -304,6 +319,29 @@ fn run() -> anyhow::Result<u8> {
             }
             capture(Action::Long, &output, &internal)
         }
+        Command::Record {
+            fullscreen,
+            audio,
+            immediate,
+            cancel,
+        } => {
+            let mut internal = Vec::new();
+            if cancel {
+                internal.push("--cancel".to_string());
+            } else {
+                if fullscreen {
+                    internal.push("--fullscreen".to_string());
+                }
+                if let Some(a) = audio {
+                    internal.push("--audio".to_string());
+                    internal.push(a);
+                }
+                if immediate {
+                    internal.push("--immediate".to_string());
+                }
+            }
+            capture(Action::Record, &OutputFlags::default(), &internal)
+        }
         Command::PinLast => capture(Action::PinLast, &OutputFlags::default(), &[]),
         Command::Tray => handover(ui::TRAY_BINARY, &[]),
         Command::Panel => handover(ui::active_ui_binary(), &["panel".to_string()]),
@@ -396,6 +434,10 @@ fn service_fallback_notice(action: Action) -> (&'static str, &'static str) {
         Action::Long => (
             "Tuojian 服务未启动",
             "已直接打开长截图；再次按快捷键无法完成，请使用控制面板的“完成”按钮",
+        ),
+        Action::Record => (
+            "Tuojian 服务未启动",
+            "已直接打开录屏控制笺；再次按快捷键无法停止，请使用控制笺的“停止录屏”按钮",
         ),
         Action::Region | Action::PinLast => (
             "Tuojian 服务未启动",

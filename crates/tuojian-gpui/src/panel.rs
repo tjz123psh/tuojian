@@ -23,9 +23,12 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tuojian_core::config::{OCR_ENGINE_API, OCR_ENGINE_BUILTIN};
+use tuojian_core::config::{
+    OCR_ENGINE_API, OCR_ENGINE_BUILTIN, RECORD_AUDIO_MODES, RECORD_CODECS, RECORD_CONTAINERS,
+    RECORD_QUALITIES,
+};
 use tuojian_core::prefs::Preferences;
-use tuojian_core::{Config, autostart, io, paths, platform, prefs};
+use tuojian_core::{Config, autostart, io, paths, platform, prefs, record};
 
 pub const PANEL_W: u32 = 1140;
 pub const PANEL_H: u32 = 760;
@@ -36,14 +39,16 @@ enum PanelPage {
     Api,
     Text,
     Longshot,
+    Record,
 }
 
 impl PanelPage {
-    const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
+    const ALL: [(Self, &'static str, &'static str, &'static str); 5] = [
         (Self::General, "壹", "常规", "落盘与驻留"),
         (Self::Api, "贰", "接口", "端点与秘钥"),
         (Self::Text, "叁", "识译", "识字与译文"),
         (Self::Longshot, "肆", "长卷", "阈值与诊断"),
+        (Self::Record, "伍", "录屏", "格式与音频"),
     ];
 }
 
@@ -60,6 +65,7 @@ pub fn open_panel_at(initial_tab: Option<&str>, cx: &mut App) {
         Some("api" | "2") => PanelPage::Api,
         Some("text" | "3") => PanelPage::Text,
         Some("longshot" | "4") => PanelPage::Longshot,
+        Some("record" | "5") => PanelPage::Record,
         _ => PanelPage::General,
     };
     let app_id = unique_window_id("panel");
@@ -113,6 +119,13 @@ struct PanelView {
     ls_poll_ms: Entity<InputState>,
     ls_min_shift: Entity<InputState>,
     ls_max_diff: Entity<InputState>,
+    rec_output_dir: Entity<InputState>,
+    rec_fps: Entity<InputState>,
+    rec_codec_idx: usize,
+    rec_quality_idx: usize,
+    rec_container_idx: usize,
+    rec_audio_idx: usize,
+    rec_cursor: bool,
 
     // 状态与接口探测
     status: Option<StatusTone>,
@@ -206,6 +219,17 @@ impl PanelView {
             format!("{:.1}", base_cfg.longshot.max_diff),
             "9.0",
         );
+        let rec_output_dir = mk_input(
+            cx,
+            window,
+            base_cfg.record.output_dir.clone(),
+            "留空使用 ~/Videos/录屏",
+        );
+        let rec_fps = mk_input(cx, window, base_cfg.record.fps.to_string(), "60");
+        let rec_codec_idx = index_in(RECORD_CODECS, &base_cfg.record.codec, 0);
+        let rec_quality_idx = index_in(RECORD_QUALITIES, &base_cfg.record.quality, 2);
+        let rec_container_idx = index_in(RECORD_CONTAINERS, &base_cfg.record.container, 0);
+        let rec_audio_idx = index_in(RECORD_AUDIO_MODES, &base_cfg.record.audio, 1);
 
         let all_inputs = [
             &output_dir,
@@ -226,6 +250,8 @@ impl PanelView {
             &ls_poll_ms,
             &ls_min_shift,
             &ls_max_diff,
+            &rec_output_dir,
+            &rec_fps,
         ];
         let mut subs = Vec::with_capacity(all_inputs.len());
         for entity in all_inputs {
@@ -248,6 +274,11 @@ impl PanelView {
             autostart_enabled: base_autostart,
             ocr_engine_idx: if base_cfg.ocr.uses_api() { 1 } else { 0 },
             ocr_preprocess: base_cfg.ocr.preprocess,
+            rec_codec_idx,
+            rec_quality_idx,
+            rec_container_idx,
+            rec_audio_idx,
+            rec_cursor: base_cfg.record.cursor,
             key_visible: false,
             base_cfg,
             base_prefs,
@@ -270,6 +301,8 @@ impl PanelView {
             ls_poll_ms,
             ls_min_shift,
             ls_max_diff,
+            rec_output_dir,
+            rec_fps,
             status: None,
             probing: false,
             probed_models: Vec::new(),
@@ -318,6 +351,17 @@ impl PanelView {
             "最大差异阈值",
             0.5..=60.0,
         )?;
+
+        cfg.record.output_dir = self.rec_output_dir.read(cx).value().trim().to_string();
+        cfg.record.fps = parse_u64(&self.rec_fps.read(cx).value(), "录屏帧率", 1..=240)? as u32;
+        cfg.record.codec = RECORD_CODECS[self.rec_codec_idx.min(RECORD_CODECS.len() - 1)].into();
+        cfg.record.quality =
+            RECORD_QUALITIES[self.rec_quality_idx.min(RECORD_QUALITIES.len() - 1)].into();
+        cfg.record.container =
+            RECORD_CONTAINERS[self.rec_container_idx.min(RECORD_CONTAINERS.len() - 1)].into();
+        cfg.record.audio =
+            RECORD_AUDIO_MODES[self.rec_audio_idx.min(RECORD_AUDIO_MODES.len() - 1)].into();
+        cfg.record.cursor = self.rec_cursor;
         Ok(cfg)
     }
 
@@ -394,6 +438,11 @@ impl PanelView {
         self.autostart_enabled = self.base_autostart;
         self.ocr_engine_idx = if cfg.ocr.uses_api() { 1 } else { 0 };
         self.ocr_preprocess = cfg.ocr.preprocess;
+        self.rec_codec_idx = index_in(RECORD_CODECS, &cfg.record.codec, 0);
+        self.rec_quality_idx = index_in(RECORD_QUALITIES, &cfg.record.quality, 2);
+        self.rec_container_idx = index_in(RECORD_CONTAINERS, &cfg.record.container, 0);
+        self.rec_audio_idx = index_in(RECORD_AUDIO_MODES, &cfg.record.audio, 1);
+        self.rec_cursor = cfg.record.cursor;
 
         self.output_dir
             .update(cx, |s, cx| s.set_value(p.output_dir, window, cx));
@@ -438,6 +487,11 @@ impl PanelView {
         });
         self.ls_max_diff.update(cx, |s, cx| {
             s.set_value(format!("{:.1}", cfg.longshot.max_diff), window, cx)
+        });
+        self.rec_output_dir
+            .update(cx, |s, cx| s.set_value(cfg.record.output_dir, window, cx));
+        self.rec_fps.update(cx, |s, cx| {
+            s.set_value(cfg.record.fps.to_string(), window, cx)
         });
 
         self.dirty = false;
@@ -1098,6 +1152,129 @@ impl PanelView {
             ))
     }
 
+    fn render_record(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dir_f = self
+            .rec_output_dir
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let fps_f = self.rec_fps.read(cx).focus_handle(cx).is_focused(window);
+        let backend_status = if record::available() {
+            "gpu-screen-recorder（已就绪）"
+        } else {
+            "未检测到 gpu-screen-recorder"
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(page_heading(
+                "录屏",
+                "卷伍",
+                "原生硬件录屏配置，仅使用 gpu-screen-recorder；修改保存后下次录屏生效。",
+                "荧幕留影",
+            ))
+            .child(wusilan_sheet(
+                "视频与音频参数",
+                backend_status,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(18.))
+                            .child(div().flex_1().child(field_block(
+                                "录屏保存目录",
+                                "留空默认 ~/Videos/录屏",
+                                letter_input(&self.rec_output_dir, dir_f),
+                            )))
+                            .child(div().w(px(190.)).child(field_block(
+                                "帧率（fps）",
+                                "1–240，默认 60",
+                                letter_input(&self.rec_fps, fps_f),
+                            ))),
+                    )
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "默认音轨",
+                        "默认开启系统声音；开始后在托盘停止/取消，或再按快捷键停止。",
+                        ruled_tabs(
+                            "rec-audio",
+                            &["静音", "系统音", "麦克风", "双音轨"],
+                            self.rec_audio_idx,
+                            cx.listener(|this, idx, _, cx| {
+                                this.rec_audio_idx = *idx;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "视频编码",
+                        "优先使用核显 VA-API 硬件编码，不支持时自动降级。",
+                        ruled_tabs(
+                            "rec-codec",
+                            &["H.264", "HEVC", "AV1", "VP9"],
+                            self.rec_codec_idx,
+                            cx.listener(|this, idx, _, cx| {
+                                this.rec_codec_idx = *idx;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "画质档位",
+                        "档位越高体积越大。",
+                        ruled_tabs(
+                            "rec-quality",
+                            &["均衡", "高清", "极清", "原画"],
+                            self.rec_quality_idx,
+                            cx.listener(|this, idx, _, cx| {
+                                this.rec_quality_idx = *idx;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "封装格式",
+                        "MP4 兼容性最好；MKV 更耐意外中断。",
+                        ruled_tabs(
+                            "rec-container",
+                            &["MP4", "MKV", "WebM"],
+                            self.rec_container_idx,
+                            cx.listener(|this, idx, _, cx| {
+                                this.rec_container_idx = *idx;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "录制鼠标指针",
+                        "关闭后画面中不显示系统光标。",
+                        seal_toggle(
+                            "rec-cursor",
+                            self.rec_cursor,
+                            cx.listener(|this, _, _, cx| {
+                                this.rec_cursor = !this.rec_cursor;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            ))
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let status_el = match &self.status {
             Some(StatusTone::Ok(msg)) => {
@@ -1183,6 +1360,7 @@ impl Render for PanelView {
                             PanelPage::Longshot => {
                                 self.render_longshot(window, cx).into_any_element()
                             }
+                            PanelPage::Record => self.render_record(window, cx).into_any_element(),
                         }),
                 ),
             )
@@ -1257,4 +1435,11 @@ fn short_home_path(path: &std::path::Path) -> String {
         return format!("~/{}", rel.display());
     }
     path.display().to_string()
+}
+
+fn index_in(choices: &[&str], value: &str, default_idx: usize) -> usize {
+    choices
+        .iter()
+        .position(|c| *c == value)
+        .unwrap_or(default_idx)
 }

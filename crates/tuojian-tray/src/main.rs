@@ -33,12 +33,10 @@ const ICON_READY: &str = "ai.tuojian-symbolic";
 const ICON_RECORDING: &str = "ai.tuojian-recording-symbolic";
 const ICON_WARNING: &str = "ai.tuojian-warning-symbolic";
 
-/// How often the service is polled. The tray is a status display, not a
-/// control path, so a two second lag is invisible while keeping the socket
-/// traffic negligible.
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often the service is polled when a host does not invoke AboutToShow.
+const POLL_INTERVAL: Duration = Duration::from_millis(750);
 /// Loop granularity, so a queued refresh from a worker lands promptly.
-const TICK: Duration = Duration::from_millis(120);
+const TICK: Duration = Duration::from_millis(50);
 const ENSURE_TIMEOUT: Duration = Duration::from_millis(1500);
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -108,7 +106,12 @@ impl Tray {
     /// asks; when no service answers we start the action ourselves rather than
     /// telling the user to retry.
     fn dispatch(&mut self, action: Action) {
-        let args = self.dispatch_args(action);
+        self.dispatch_with_args(action, Vec::new());
+    }
+
+    fn dispatch_with_args(&mut self, action: Action, extra_args: Vec<String>) {
+        let mut args = self.dispatch_args(action);
+        args.extend(extra_args);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             match client::route_action(action, &args) {
@@ -135,9 +138,9 @@ impl Tray {
     /// last poll. Kept separate from routing so flags can be tested without IPC.
     fn dispatch_args(&mut self, action: Action) -> Vec<String> {
         self.refresh_preferences();
-        // pin-last re-pins the clipboard; output flags do not apply.
+        // pin-last and record do not take screenshot save/copy flags.
         match action {
-            Action::PinLast => Vec::new(),
+            Action::PinLast | Action::Record => Vec::new(),
             Action::Long => self.prefs.longshot_args(),
             _ => self.prefs.args(),
         }
@@ -266,55 +269,43 @@ impl ksni::Tray for Tray {
     fn menu_about_to_show(&mut self) {
         // ksni publishes menu property changes after this hook returns. Polling
         // still covers hosts that do not call AboutToShow.
+        self.status = client::status();
         self.refresh_preferences();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let build = tuojian_core::build_info::current();
-        let long_label = self.long_label();
-        let state = self.presentation().1;
+        let active = self.active_action();
+        let recording = active == Some(Action::Record);
+        let long_active = active == Some(Action::Long);
+        let mut items = Vec::new();
 
-        vec![
-            StandardItem {
-                label: state,
-                enabled: false,
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: format!(
-                    "构建 {} · {}",
-                    &build.build_id[build.build_id.len().saturating_sub(12)..],
-                    match build.source_dirty {
-                        Some(true) => "开发修改",
-                        Some(false) => "干净源码",
-                        None => "来源未知",
-                    }
-                ),
-                enabled: false,
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
+        // 截图与贴图
+        items.push(
             StandardItem {
                 label: "区域截图".into(),
                 icon_name: "camera-photo-symbolic".into(),
+                enabled: !recording && !long_active,
                 activate: Box::new(|tray: &mut Self| tray.dispatch(Action::Region)),
                 ..Default::default()
             }
             .into(),
+        );
+        items.push(
             StandardItem {
-                label: long_label.into(),
-                icon_name: if self.active_action() == Some(Action::Long) {
+                label: self.long_label().into(),
+                icon_name: if long_active {
                     "media-playback-stop-symbolic"
                 } else {
                     "view-more-symbolic"
                 }
                 .into(),
+                enabled: !recording,
                 activate: Box::new(|tray: &mut Self| tray.dispatch(Action::Long)),
                 ..Default::default()
             }
             .into(),
+        );
+        items.push(
             StandardItem {
                 label: "钉住剪贴板".into(),
                 icon_name: "view-pin-symbolic".into(),
@@ -322,9 +313,59 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
-            MenuItem::Separator,
-            // The panel is where the API key lives, so it sits with the output
-            // preferences it also carries rather than next to the capture items.
+        );
+
+        // 录屏分组：录屏中直接与两个录屏入口原地切换，不跳到菜单顶部。
+        items.push(MenuItem::Separator);
+        if recording {
+            items.push(
+                StandardItem {
+                    label: "停止录屏".into(),
+                    icon_name: "media-playback-stop-symbolic".into(),
+                    activate: Box::new(|tray: &mut Self| tray.dispatch(Action::Record)),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            items.push(
+                StandardItem {
+                    label: "取消录屏".into(),
+                    icon_name: "process-stop-symbolic".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        tray.dispatch_with_args(Action::Record, vec!["--cancel".into()])
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        } else {
+            items.push(
+                StandardItem {
+                    label: "录屏（区域）".into(),
+                    icon_name: "media-record-symbolic".into(),
+                    enabled: !long_active,
+                    activate: Box::new(|tray: &mut Self| tray.dispatch(Action::Record)),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            items.push(
+                StandardItem {
+                    label: "录屏（全屏）".into(),
+                    icon_name: "video-display-symbolic".into(),
+                    enabled: !long_active,
+                    activate: Box::new(|tray: &mut Self| {
+                        tray.dispatch_with_args(Action::Record, vec!["--fullscreen".into()])
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+
+        // 工作台与截图偏好
+        items.push(MenuItem::Separator);
+        items.push(
             StandardItem {
                 label: "打开工作台".into(),
                 icon_name: "preferences-system-symbolic".into(),
@@ -332,6 +373,8 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+        );
+        items.push(
             CheckmarkItem {
                 label: "截图后保存".into(),
                 checked: self.prefs.save,
@@ -341,6 +384,8 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+        );
+        items.push(
             CheckmarkItem {
                 label: "截图后复制".into(),
                 checked: self.prefs.copy,
@@ -350,7 +395,11 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
-            MenuItem::Separator,
+        );
+
+        // 维护与退出
+        items.push(MenuItem::Separator);
+        items.push(
             StandardItem {
                 label: "运行诊断".into(),
                 icon_name: "dialog-information-symbolic".into(),
@@ -358,6 +407,8 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
+        );
+        items.push(
             StandardItem {
                 label: "重启截图服务".into(),
                 icon_name: "view-refresh-symbolic".into(),
@@ -365,7 +416,9 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
-            MenuItem::Separator,
+        );
+        items.push(MenuItem::Separator);
+        items.push(
             StandardItem {
                 label: "退出托盘".into(),
                 icon_name: "application-exit-symbolic".into(),
@@ -375,7 +428,8 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             }
             .into(),
-        ]
+        );
+        items
     }
 }
 
@@ -701,7 +755,12 @@ mod tests {
         with_isolated_preferences("panel_save_is_used_by_dispatch_before_polling", || {
             // Exercise every output combination and both capture actions, with
             // the same atomic store used by the panel after Tray::new.
-            for action in [Action::Region, Action::Long, Action::PinLast] {
+            for action in [
+                Action::Region,
+                Action::Long,
+                Action::Record,
+                Action::PinLast,
+            ] {
                 for (save, copy) in [(true, true), (false, true), (true, false), (false, false)] {
                     let initial = Preferences {
                         save: !save,
@@ -720,7 +779,7 @@ mod tests {
                     assert_eq!(tray.prefs, initial);
 
                     let mut expected = Vec::new();
-                    if action != Action::PinLast {
+                    if !matches!(action, Action::PinLast | Action::Record) {
                         if !save {
                             expected.push("--no-save".to_string());
                         }
@@ -887,6 +946,77 @@ mod tests {
     #[test]
     fn the_long_entry_starts_a_capture_when_none_is_running() {
         assert_eq!(tray().long_label(), "长截图");
+    }
+
+    #[test]
+    fn a_running_record_replaces_record_entries_in_place() {
+        use ksni::Tray as _;
+        let mut tray = tray();
+        tray.status = Response {
+            ok: true,
+            running: true,
+            state: Some(State::Busy),
+            action: Some("record".into()),
+            ..Default::default()
+        };
+        assert_eq!(tray.active_action(), Some(Action::Record));
+        assert_eq!(tray.presentation().0, ICON_RECORDING);
+
+        let labels: Vec<String> = tray
+            .menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(item) => Some(item.label),
+                MenuItem::Checkmark(item) => Some(item.label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "区域截图",
+                "长截图",
+                "钉住剪贴板",
+                "停止录屏",
+                "取消录屏",
+                "打开工作台",
+                "截图后保存",
+                "截图后复制",
+                "运行诊断",
+                "重启截图服务",
+                "退出托盘",
+            ]
+        );
+    }
+
+    #[test]
+    fn idle_menu_omits_header_info_and_groups_actions() {
+        use ksni::Tray as _;
+        let labels: Vec<String> = tray()
+            .menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(item) => Some(item.label),
+                MenuItem::Checkmark(item) => Some(item.label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "区域截图",
+                "长截图",
+                "钉住剪贴板",
+                "录屏（区域）",
+                "录屏（全屏）",
+                "打开工作台",
+                "截图后保存",
+                "截图后复制",
+                "运行诊断",
+                "重启截图服务",
+                "退出托盘",
+            ]
+        );
     }
 
     #[test]

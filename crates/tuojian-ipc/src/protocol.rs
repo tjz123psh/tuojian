@@ -32,6 +32,7 @@ pub const OUTPUT_FAILED_EXIT_CODE: i32 = 3;
 pub enum Action {
     Region,
     Long,
+    Record,
     PinLast,
 }
 
@@ -40,20 +41,22 @@ impl Action {
         match self {
             Action::Region => "region",
             Action::Long => "long",
+            Action::Record => "record",
             Action::PinLast => "pin-last",
         }
     }
 
-    /// `region`/`long` may not overlap: only one selector can own the screen.
-    /// `pin-last` is not exclusive and is not tracked as the active child.
+    /// `region`/`long`/`record` may not overlap: only one selector/session can
+    /// own the screen. `pin-last` is not exclusive and is not tracked.
     pub fn is_exclusive(self) -> bool {
-        matches!(self, Action::Region | Action::Long)
+        matches!(self, Action::Region | Action::Long | Action::Record)
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
             Action::Region => "区域截图",
             Action::Long => "长截图",
+            Action::Record => "录屏",
             Action::PinLast => "钉图",
         }
     }
@@ -62,6 +65,7 @@ impl Action {
         match value {
             "region" => Some(Action::Region),
             "long" => Some(Action::Long),
+            "record" => Some(Action::Record),
             "pin-last" => Some(Action::PinLast),
             _ => None,
         }
@@ -282,6 +286,7 @@ mod tests {
     fn exclusivity_matches_the_python_semantics() {
         assert!(Action::Region.is_exclusive());
         assert!(Action::Long.is_exclusive());
+        assert!(Action::Record.is_exclusive());
         assert!(!Action::PinLast.is_exclusive());
     }
 

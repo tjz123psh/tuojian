@@ -44,6 +44,20 @@ pub const OCR_ENGINE_BUILTIN: &str = "builtin";
 pub const OCR_ENGINE_API: &str = "api";
 pub const DEFAULT_OCR_LANGS: &str = "chi_sim+eng";
 
+pub const RECORD_AUDIO_OFF: &str = "off";
+pub const RECORD_AUDIO_SYSTEM: &str = "system";
+pub const RECORD_AUDIO_MIC: &str = "mic";
+pub const RECORD_AUDIO_BOTH: &str = "both";
+pub const RECORD_CODECS: &[&str] = &["h264", "hevc", "av1", "vp9"];
+pub const RECORD_QUALITIES: &[&str] = &["medium", "high", "very_high", "ultra"];
+pub const RECORD_CONTAINERS: &[&str] = &["mp4", "mkv", "webm"];
+pub const RECORD_AUDIO_MODES: &[&str] = &[
+    RECORD_AUDIO_OFF,
+    RECORD_AUDIO_SYSTEM,
+    RECORD_AUDIO_MIC,
+    RECORD_AUDIO_BOTH,
+];
+
 /// Shared HTTP endpoint for both translation and API OCR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiConfig {
@@ -301,12 +315,56 @@ impl Default for LongshotConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordConfig {
+    /// Output directory; empty uses `~/Videos/录屏`.
+    pub output_dir: String,
+    pub fps: u32,
+    /// `h264` | `hevc` | `av1` | `vp9`.
+    pub codec: String,
+    /// `medium` | `high` | `very_high` | `ultra`.
+    pub quality: String,
+    /// `mp4` | `mkv` | `webm`.
+    pub container: String,
+    /// `off` | `system` | `mic` | `both`. Default: `system` (enabled).
+    pub audio: String,
+    pub cursor: bool,
+}
+
+impl Default for RecordConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: String::new(),
+            fps: 60,
+            codec: "h264".into(),
+            quality: "very_high".into(),
+            container: "mp4".into(),
+            audio: RECORD_AUDIO_SYSTEM.into(),
+            cursor: true,
+        }
+    }
+}
+
+impl RecordConfig {
+    pub fn resolved_output_dir(&self) -> std::path::PathBuf {
+        let trimmed = self.output_dir.trim();
+        if trimmed.is_empty() {
+            paths::default_video_dir()
+        } else if let Some(rest) = trimmed.strip_prefix("~/") {
+            paths::home().join(rest)
+        } else {
+            std::path::PathBuf::from(trimmed)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     pub api: ApiConfig,
     pub llm: LlmConfig,
     pub ocr: OcrConfig,
     pub longshot: LongshotConfig,
+    pub record: RecordConfig,
 }
 
 /// Raw TOML shape. Every field is optional so a partial file is valid, and
@@ -322,6 +380,8 @@ struct RawConfig {
     ocr: RawOcr,
     #[serde(default)]
     longshot: RawLongshot,
+    #[serde(default)]
+    record: RawRecord,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -364,6 +424,17 @@ struct RawLongshot {
     poll_ms: Option<toml::Value>,
     min_shift_px: Option<toml::Value>,
     max_diff: Option<toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawRecord {
+    output_dir: Option<toml::Value>,
+    fps: Option<toml::Value>,
+    codec: Option<toml::Value>,
+    quality: Option<toml::Value>,
+    container: Option<toml::Value>,
+    audio: Option<toml::Value>,
+    cursor: Option<toml::Value>,
 }
 
 fn string_value(value: &Option<toml::Value>) -> Option<String> {
@@ -579,6 +650,30 @@ impl Config {
         {
             cfg.longshot.max_diff = v;
         }
+
+        if let Some(v) = string_value(&raw.record.output_dir) {
+            cfg.record.output_dir = v.trim().to_string();
+        }
+        if let Some(v) = non_negative_u32(&raw.record.fps)
+            && (1..=240).contains(&v)
+        {
+            cfg.record.fps = v;
+        }
+        if let Some(v) = one_of(&raw.record.codec, RECORD_CODECS) {
+            cfg.record.codec = v;
+        }
+        if let Some(v) = one_of(&raw.record.quality, RECORD_QUALITIES) {
+            cfg.record.quality = v;
+        }
+        if let Some(v) = one_of(&raw.record.container, RECORD_CONTAINERS) {
+            cfg.record.container = v;
+        }
+        if let Some(v) = one_of(&raw.record.audio, RECORD_AUDIO_MODES) {
+            cfg.record.audio = v;
+        }
+        if let Some(v) = boolean(&raw.record.cursor) {
+            cfg.record.cursor = v;
+        }
         cfg
     }
 
@@ -627,6 +722,20 @@ api_timeout_s = {ocr_api_timeout}
 poll_ms = {poll_ms}
 min_shift_px = {min_shift_px}
 max_diff = {max_diff}
+
+[record]
+# 留空默认保存到 ~/Videos/录屏
+output_dir = {rec_output_dir}
+fps = {rec_fps}
+# h264 | hevc | av1 | vp9
+codec = {rec_codec}
+# medium | high | very_high | ultra
+quality = {rec_quality}
+# mp4 | mkv | webm
+container = {rec_container}
+# off | system | mic | both（默认开启系统声音）
+audio = {rec_audio}
+cursor = {rec_cursor}
 ",
             base_url = toml_string(&self.api.base_url),
             api_key_env = toml_string(&self.api.api_key_env),
@@ -646,6 +755,13 @@ max_diff = {max_diff}
             poll_ms = self.longshot.poll_ms,
             min_shift_px = self.longshot.min_shift_px,
             max_diff = self.longshot.max_diff,
+            rec_output_dir = toml_string(&self.record.output_dir),
+            rec_fps = self.record.fps,
+            rec_codec = toml_string(&self.record.codec),
+            rec_quality = toml_string(&self.record.quality),
+            rec_container = toml_string(&self.record.container),
+            rec_audio = toml_string(&self.record.audio),
+            rec_cursor = self.record.cursor,
         )
     }
 

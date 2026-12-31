@@ -41,11 +41,20 @@ enum DragMode {
     Drawing { start: (f32, f32) },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickMode {
+    Capture,
+    Longshot,
+    Record {
+        audio: Option<tuojian_core::record::AudioMode>,
+    },
+}
+
 fn open_region_window_with_fallback(
     base: Arc<Rgb8>,
     initial_selection: Option<Rect>,
     initial_tool: Option<Tool>,
-    long_shot_pick: bool,
+    pick_mode: PickMode,
     output: crate::runtime::OutputFlags,
     cx: &mut App,
 ) {
@@ -86,7 +95,7 @@ fn open_region_window_with_fallback(
                 base_for_layer,
                 initial_selection,
                 initial_tool,
-                long_shot_pick,
+                pick_mode,
                 output,
                 window,
                 cx,
@@ -117,7 +126,7 @@ fn open_region_window_with_fallback(
                         base,
                         initial_selection,
                         initial_tool,
-                        long_shot_pick,
+                        pick_mode,
                         output,
                         window,
                         cx,
@@ -134,7 +143,7 @@ pub fn open_region(
     image_path: Option<PathBuf>,
     initial_selection: Option<Rect>,
     initial_tool: Option<crate::annotate_model::Tool>,
-    long_shot_pick: bool,
+    pick_mode: PickMode,
     output: crate::runtime::OutputFlags,
     cx: &mut App,
 ) {
@@ -162,7 +171,7 @@ pub fn open_region(
         Arc::new(base),
         initial_selection,
         initial_tool,
-        long_shot_pick,
+        pick_mode,
         output,
         cx,
     );
@@ -172,7 +181,7 @@ pub fn open_region_prefetched(
     rx: mpsc::Receiver<Result<Rgb8, String>>,
     initial_selection: Option<Rect>,
     initial_tool: Option<Tool>,
-    long_shot_pick: bool,
+    pick_mode: PickMode,
     output: crate::runtime::OutputFlags,
     cx: &mut App,
 ) {
@@ -182,7 +191,7 @@ pub fn open_region_prefetched(
                 Arc::new(rgb),
                 initial_selection,
                 initial_tool,
-                long_shot_pick,
+                pick_mode,
                 output,
                 cx,
             );
@@ -207,7 +216,7 @@ struct RegionView {
     draft_patch: Option<(Rect, Arc<RenderImage>)>,
     stale_images: Vec<Arc<RenderImage>>,
     selection: Option<Rect>,
-    long_shot_pick: bool,
+    pick_mode: PickMode,
     output: crate::runtime::OutputFlags,
     tool: Tool,
     group_last_tool: [Tool; 7],
@@ -233,7 +242,7 @@ impl RegionView {
         base: Arc<Rgb8>,
         initial_selection: Option<Rect>,
         initial_tool: Option<Tool>,
-        long_shot_pick: bool,
+        pick_mode: PickMode,
         output: crate::runtime::OutputFlags,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -269,7 +278,7 @@ impl RegionView {
             draft_patch: None,
             stale_images: Vec::new(),
             selection,
-            long_shot_pick,
+            pick_mode,
             output,
             tool: initial,
             group_last_tool,
@@ -494,6 +503,22 @@ impl RegionView {
         );
     }
 
+    fn action_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.filter(Rect::valid) else {
+            self.toast = Some("请先框选录屏区域".into());
+            cx.notify();
+            return;
+        };
+        crate::record::open_record(
+            tuojian_core::record::RecordTarget::Region(sel),
+            Some(self.img_size()),
+            None,
+            true,
+            cx,
+        );
+        window.remove_window();
+    }
+
     fn on_pointer_down(
         &mut self,
         ev: &MouseDownEvent,
@@ -662,18 +687,33 @@ impl RegionView {
             DragMode::Creating { .. } => {
                 if self.selection.is_some_and(|r| r.w < 4 || r.h < 4) {
                     self.selection = None;
-                } else if self.long_shot_pick
-                    && let Some(sel) = self.selection.filter(Rect::valid)
-                {
-                    self.drag = DragMode::None;
-                    crate::longshot::open_longshot(
-                        sel,
-                        Some(self.img_size()),
-                        self.output,
-                        Some(window.window_handle()),
-                        cx,
-                    );
-                    return;
+                } else if let Some(sel) = self.selection.filter(Rect::valid) {
+                    match self.pick_mode {
+                        PickMode::Longshot => {
+                            self.drag = DragMode::None;
+                            crate::longshot::open_longshot(
+                                sel,
+                                Some(self.img_size()),
+                                self.output,
+                                Some(window.window_handle()),
+                                cx,
+                            );
+                            return;
+                        }
+                        PickMode::Record { audio } => {
+                            self.drag = DragMode::None;
+                            crate::record::open_record(
+                                tuojian_core::record::RecordTarget::Region(sel),
+                                Some(self.img_size()),
+                                audio,
+                                true,
+                                cx,
+                            );
+                            window.remove_window();
+                            return;
+                        }
+                        PickMode::Capture => {}
+                    }
                 }
             }
             DragMode::Drawing { .. } => {
@@ -1060,6 +1100,12 @@ impl RegionView {
                         "长图",
                         true,
                         cx.listener(|this, _, window, cx| this.action_longshot(window, cx)),
+                    ))
+                    .child(tb_action(
+                        "rt-record",
+                        "录屏",
+                        true,
+                        cx.listener(|this, _, window, cx| this.action_record(window, cx)),
                     ))
                     .child(tb_action(
                         "rt-ocr",
@@ -1522,9 +1568,14 @@ impl Render for RegionView {
                         ),
                 )
             })
-            // 工具条（选区有效后显现）
+            // 工具条（仅普通截图模式且选区框选松手后显现，拖动过程及长图/录屏框选时不出现）
             .when_some(
-                self.selection.filter(|r| r.w >= 4 && r.h >= 4),
+                self.selection.filter(|r| {
+                    self.pick_mode == PickMode::Capture
+                        && !matches!(self.drag, DragMode::Creating { .. })
+                        && r.w >= 4
+                        && r.h >= 4
+                }),
                 |root, sel| root.child(self.render_toolbar(sel, cx)),
             )
             // 未选区时的操作提示签
@@ -1549,10 +1600,14 @@ impl Render for RegionView {
                                 .font_family(FONT_SERIF)
                                 .text_size(px(13.))
                                 .text_color(c(INK_PRIMARY))
-                                .child(if self.long_shot_pick {
-                                    "拖曳框选长截图区域 · 松手即开始摄录 · 右键或 Esc 取消"
-                                } else {
-                                    "拖曳框选区域 · 右键或 Esc 取消"
+                                .child(match self.pick_mode {
+                                    PickMode::Longshot => {
+                                        "拖曳框选长截图区域 · 松手即开始摄录 · 右键或 Esc 取消"
+                                    }
+                                    PickMode::Record { .. } => {
+                                        "拖曳框选录屏区域 · 松手即开始录制 · 右键或 Esc 取消"
+                                    }
+                                    PickMode::Capture => "拖曳框选区域 · 右键或 Esc 取消",
                                 }),
                         ),
                 )

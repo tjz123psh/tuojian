@@ -67,7 +67,7 @@ fn forum_document() -> Rgb8 {
             }
             continue;
         }
-        if within >= 6 && within <= 12 {
+        if (6..=12).contains(&within) {
             let h = mix(line as u32 ^ 0x51f1_5e7d);
             let bar_w = 80 + (h as usize % 270);
             let tone = if line % 7 == 0 {

@@ -337,6 +337,7 @@ const SUPPORT_CHECK_IDS: &[&str] = &[
     "llm-api",
     "ocr-engine",
     "shortcuts",
+    "recorder",
 ];
 
 /// Injectable data-only entrypoint: no configuration load, environment probe,
@@ -408,7 +409,7 @@ pub fn run() -> Report {
 type Probe = (&'static str, fn() -> Check);
 
 fn run_with(mut inspect: impl FnMut(&'static str, fn() -> Check) -> Check) -> Report {
-    let probes: [Probe; 14] = [
+    let probes: [Probe; 15] = [
         ("service", service_check),
         ("wayland", || match env_present("WAYLAND_DISPLAY") {
             Some(_) => check(
@@ -463,6 +464,23 @@ fn run_with(mut inspect: impl FnMut(&'static str, fn() -> Check) -> Check) -> Re
         ("llm-api", translation_api_check),
         ("ocr-engine", ocr_engine_check),
         ("shortcuts", shortcuts_check),
+        ("recorder", || {
+            if let Some(path) = which("gpu-screen-recorder") {
+                check(
+                    "recorder",
+                    "录屏后端",
+                    Level::Ok,
+                    path.display().to_string(),
+                )
+            } else {
+                check(
+                    "recorder",
+                    "录屏后端",
+                    Level::Warning,
+                    "可选：未安装 gpu-screen-recorder，录屏功能不可用",
+                )
+            }
+        }),
     ];
     Report {
         checks: probes
@@ -608,6 +626,7 @@ mod tests {
             "llm-api",
             "ocr-engine",
             "shortcuts",
+            "recorder",
         ] {
             assert!(ids.contains(&expected), "missing check: {expected}");
         }

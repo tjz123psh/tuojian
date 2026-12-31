@@ -1,10 +1,12 @@
 mod annotate_model;
 mod annotate_render;
 mod longshot;
+mod overlay_dock;
 mod panel;
 mod paper_texture;
 mod pin;
 mod preview;
+mod record;
 mod recording_capsule;
 mod region;
 mod result;
@@ -35,6 +37,11 @@ enum LaunchMode {
     Longshot {
         select: Option<Rect>,
         output: OutputFlags,
+    },
+    Record {
+        fullscreen: bool,
+        select: Option<Rect>,
+        audio: Option<tuojian_core::record::AudioMode>,
     },
     Preview(Option<PathBuf>),
     ResultText(String),
@@ -118,6 +125,34 @@ fn parse_args() -> LaunchMode {
                 }
             }
             LaunchMode::Longshot { select, output }
+        }
+        "record" => {
+            let mut fullscreen = false;
+            let mut select = None;
+            let mut audio = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--fullscreen" => fullscreen = true,
+                    "--select" => select = args.next().and_then(|s| parse_rect(&s)),
+                    "--audio" => {
+                        audio = args.next().and_then(|s| match s.as_str() {
+                            "off" => Some(tuojian_core::record::AudioMode::Off),
+                            "system" => Some(tuojian_core::record::AudioMode::System),
+                            "mic" => Some(tuojian_core::record::AudioMode::Mic),
+                            "both" => Some(tuojian_core::record::AudioMode::Both),
+                            _ => None,
+                        });
+                    }
+                    // 兼容旧参数：当前已默认无控制笺立即开录
+                    "--immediate" => {}
+                    _ => {}
+                }
+            }
+            LaunchMode::Record {
+                fullscreen,
+                select,
+                audio,
+            }
         }
         "preview" | "preview-file" => LaunchMode::Preview(args.next().map(PathBuf::from)),
         "result" => {
@@ -272,6 +307,7 @@ fn main() {
         println!("{}", tuojian_core::build_info::json());
         return;
     }
+    runtime::claim_lifecycle_sender();
     runtime::recover_environment();
     runtime::install_sigusr1_handler();
     prefer_active_vulkan_icd();
@@ -279,6 +315,17 @@ fn main() {
     let mode = parse_args();
     if let LaunchMode::DebugCapture(output) = mode {
         std::process::exit(run_debug_capture(output));
+    }
+    if let LaunchMode::Record {
+        fullscreen: true,
+        audio,
+        ..
+    } = &mode
+    {
+        std::process::exit(record::run_headless_record(
+            tuojian_core::record::RecordTarget::Fullscreen,
+            *audio,
+        ));
     }
 
     // 在 GPUI/Vulkan 初始化前并行抓取屏幕底图，避免串行等待 grim 完成。
@@ -289,7 +336,12 @@ fn main() {
             select: None,
             ..
         }
-        | LaunchMode::Longshot { select: None, .. } => {
+        | LaunchMode::Longshot { select: None, .. }
+        | LaunchMode::Record {
+            fullscreen: false,
+            select: None,
+            ..
+        } => {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let res = platform::active_capture_backend()
@@ -316,8 +368,22 @@ fn main() {
                     tool,
                     output,
                 } => match prefetched_frame {
-                    Some(rx) => region::open_region_prefetched(rx, select, tool, false, output, cx),
-                    None => region::open_region(image, select, tool, false, output, cx),
+                    Some(rx) => region::open_region_prefetched(
+                        rx,
+                        select,
+                        tool,
+                        region::PickMode::Capture,
+                        output,
+                        cx,
+                    ),
+                    None => region::open_region(
+                        image,
+                        select,
+                        tool,
+                        region::PickMode::Capture,
+                        output,
+                        cx,
+                    ),
                 },
                 LaunchMode::Long {
                     image,
@@ -327,18 +393,88 @@ fn main() {
                     if let Some(rect) = select {
                         longshot::open_longshot(rect, None, output, None, cx);
                     } else if let Some(rx) = prefetched_frame {
-                        region::open_region_prefetched(rx, None, None, true, output, cx);
+                        region::open_region_prefetched(
+                            rx,
+                            None,
+                            None,
+                            region::PickMode::Longshot,
+                            output,
+                            cx,
+                        );
                     } else {
-                        region::open_region(image, None, None, true, output, cx);
+                        region::open_region(
+                            image,
+                            None,
+                            None,
+                            region::PickMode::Longshot,
+                            output,
+                            cx,
+                        );
                     }
                 }
                 LaunchMode::Longshot { select, output } => {
                     if let Some(rect) = select {
                         longshot::open_longshot(rect, None, output, None, cx);
                     } else if let Some(rx) = prefetched_frame {
-                        region::open_region_prefetched(rx, None, None, true, output, cx);
+                        region::open_region_prefetched(
+                            rx,
+                            None,
+                            None,
+                            region::PickMode::Longshot,
+                            output,
+                            cx,
+                        );
                     } else {
-                        region::open_region(None, None, None, true, output, cx);
+                        region::open_region(
+                            None,
+                            None,
+                            None,
+                            region::PickMode::Longshot,
+                            output,
+                            cx,
+                        );
+                    }
+                }
+                LaunchMode::Record {
+                    fullscreen,
+                    select,
+                    audio,
+                    ..
+                } => {
+                    if fullscreen {
+                        record::open_record(
+                            tuojian_core::record::RecordTarget::Fullscreen,
+                            None,
+                            audio,
+                            false,
+                            cx,
+                        );
+                    } else if let Some(rect) = select {
+                        record::open_record(
+                            tuojian_core::record::RecordTarget::Region(rect),
+                            None,
+                            audio,
+                            false,
+                            cx,
+                        );
+                    } else if let Some(rx) = prefetched_frame {
+                        region::open_region_prefetched(
+                            rx,
+                            None,
+                            None,
+                            region::PickMode::Record { audio },
+                            OutputFlags::default(),
+                            cx,
+                        );
+                    } else {
+                        region::open_region(
+                            None,
+                            None,
+                            None,
+                            region::PickMode::Record { audio },
+                            OutputFlags::default(),
+                            cx,
+                        );
                     }
                 }
                 LaunchMode::Preview(Some(path)) => preview::open_preview_path(path, cx),

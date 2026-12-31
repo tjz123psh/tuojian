@@ -19,6 +19,7 @@ pub mod paths;
 pub mod platform;
 pub mod prefs;
 pub mod proc;
+pub mod record;
 pub mod session_env;
 
 pub use config::Config;

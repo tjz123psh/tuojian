@@ -8,7 +8,16 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 pub const ENV: &str = "TUOJIAN_CAPTURE_RELEASE_FD";
-const MESSAGE: &[u8] = b"tuojian-capture-released-v1";
+const MESSAGE_RELEASE: &[u8] = b"tuojian-capture-released-v1";
+const MESSAGE_HANDOFF_LONG: &[u8] = b"tuojian-capture-handoff-long-v1";
+const MESSAGE_HANDOFF_RECORD: &[u8] = b"tuojian-capture-handoff-record-v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureEvent {
+    Released,
+    HandoffLong,
+    HandoffRecord,
+}
 
 pub struct Receiver(UnixDatagram);
 pub struct Sender(UnixDatagram);
@@ -22,9 +31,20 @@ pub fn channel() -> io::Result<(Receiver, Sender)> {
 
 impl Receiver {
     /// Never wait on a GUI process. EOF, malformed and oversized packets fail closed.
-    pub fn released(&self) -> bool {
+    pub fn poll_event(&self) -> Option<CaptureEvent> {
         let mut bytes = [0; 64];
-        matches!(self.0.recv(&mut bytes), Ok(len) if &bytes[..len] == MESSAGE)
+        let len = self.0.recv(&mut bytes).ok()?;
+        match &bytes[..len] {
+            MESSAGE_RELEASE => Some(CaptureEvent::Released),
+            MESSAGE_HANDOFF_LONG => Some(CaptureEvent::HandoffLong),
+            MESSAGE_HANDOFF_RECORD => Some(CaptureEvent::HandoffRecord),
+            _ => None,
+        }
+    }
+
+    /// Kept for release-only callers/tests.
+    pub fn released(&self) -> bool {
+        matches!(self.poll_event(), Some(CaptureEvent::Released))
     }
 }
 
@@ -86,14 +106,26 @@ impl Sender {
         }
     }
 
-    pub fn release(self) -> io::Result<()> {
-        self.0.send(MESSAGE).and_then(|len| {
-            if len == MESSAGE.len() {
+    fn send_packet(&self, payload: &[u8]) -> io::Result<()> {
+        self.0.send(payload).and_then(|len| {
+            if len == payload.len() {
                 Ok(())
             } else {
                 Err(io::ErrorKind::WriteZero.into())
             }
         })
+    }
+
+    pub fn handoff_long(&self) -> io::Result<()> {
+        self.send_packet(MESSAGE_HANDOFF_LONG)
+    }
+
+    pub fn handoff_record(&self) -> io::Result<()> {
+        self.send_packet(MESSAGE_HANDOFF_RECORD)
+    }
+
+    pub fn release(self) -> io::Result<()> {
+        self.send_packet(MESSAGE_RELEASE)
     }
 }
 
@@ -174,5 +206,15 @@ mod tests {
         let (receiver, sender) = channel().unwrap();
         drop(sender);
         assert!(!receiver.released());
+    }
+
+    #[test]
+    fn handoff_events_are_distinct_from_release() {
+        let (receiver, sender) = channel().unwrap();
+        sender.handoff_long().unwrap();
+        assert_eq!(receiver.poll_event(), Some(CaptureEvent::HandoffLong));
+        sender.handoff_record().unwrap();
+        assert_eq!(receiver.poll_event(), Some(CaptureEvent::HandoffRecord));
+        assert_eq!(receiver.poll_event(), None);
     }
 }

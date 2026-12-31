@@ -27,8 +27,10 @@ use tuojian_core::longshot_trace::{
     LongshotTrace, TRACE_ENV, TRACE_LINE_PREFIX, TraceField, ensure_session_arg,
 };
 
-/// Signal used to finish an in-flight long shot, matching the Python version.
+/// Signal used to finish an in-flight long shot or screen recording.
 const FINISH_SIGNAL: libc::c_int = libc::SIGUSR1;
+/// Signal used to cancel an in-flight screen recording and discard its file.
+const CANCEL_SIGNAL: libc::c_int = libc::SIGUSR2;
 
 /// Exit codes that mean "the user is done", not "something broke".
 /// 130 is the conventional SIGINT/Esc-cancel code used by the action binaries.
@@ -189,26 +191,36 @@ impl Service {
         }
         let mut inner = self.lock();
 
-        // Long shot is a toggle: pressing the same global shortcut again
-        // finishes the capture, so the user never has to move the pointer back
-        // to the floating panel (which must stay outside the sampled area).
-        if action == Action::Long
+        // Long shot and screen recording are toggles: pressing the same global
+        // shortcut again finishes the capture cleanly via SIGUSR1; passing
+        // `--cancel` to `Action::Record` aborts and discards via SIGUSR2.
+        let cancel_record = action == Action::Record && args.iter().any(|a| a == "--cancel");
+        if matches!(action, Action::Long | Action::Record)
             && let Some(active) = inner.active.as_ref()
-            && active.action == Action::Long
+            && active.action == action
         {
             let pid = active.child.id();
             let trace = active.trace.clone();
-            if !signal_child(pid, FINISH_SIGNAL) {
+            let label = action.display_name();
+            let (sig, event_text) = if cancel_record {
+                (CANCEL_SIGNAL, format!("正在取消{label}"))
+            } else {
+                (FINISH_SIGNAL, format!("正在完成{label}"))
+            };
+            if !signal_child(pid, sig) {
                 return Response {
                     running: true,
                     busy: true,
-                    message: Some("长截图进程已结束，请重新启动".to_string()),
+                    message: Some(format!("{label}进程已结束，请重新启动")),
                     ..Response::default()
                 };
             }
-            set_event(&mut inner, "正在完成长截图".to_string());
-            self.log
-                .info(format!("requested long-shot finish child={pid}"));
+            set_event(&mut inner, event_text);
+            self.log.info(format!(
+                "requested {} {} child={pid}",
+                action.as_str(),
+                if cancel_record { "cancel" } else { "finish" }
+            ));
             self.log_trace(
                 &trace,
                 "finish_signal_requested",
@@ -220,6 +232,14 @@ impl Service {
                 toggled: true,
                 pid: Some(pid),
                 action: Some(action.as_str().to_string()),
+                ..Response::default()
+            };
+        }
+
+        if cancel_record {
+            return Response {
+                running: true,
+                message: Some("当前没有正在进行的录屏".to_string()),
                 ..Response::default()
             };
         }
@@ -487,25 +507,47 @@ impl Service {
     /// newer launch or by shutdown.
     fn reap_finished_locked(&self) {
         // A selector can relinquish its exclusive role while GTK stays alive
-        // for Pin/OCR. This receiver belongs to exactly this Active, so an old
-        // result can never release a newer screenshot. Check before try_wait:
-        // a result closing immediately after release is still a result exit.
-        let released = {
+        // for Pin/OCR, or hand off in-process to long-shot / screen recording.
+        // Each receiver belongs to exactly this Active, so an old child can
+        // never transition a newer capture. Check before try_wait so a release
+        // followed immediately by exit is handled cleanly.
+        let mut released = None;
+        {
             let mut inner = self.lock();
-            if inner.active.as_ref().is_some_and(|active| {
-                active.action == Action::Region
-                    && active
-                        .release
-                        .as_ref()
-                        .is_some_and(|release| release.released())
+            if let Some(ev) = inner.active.as_ref().and_then(|active| {
+                (active.action == Action::Region)
+                    .then_some(active.release.as_ref())
+                    .flatten()
+                    .and_then(|channel| channel.poll_event())
             }) {
-                let active = inner.active.take();
-                set_event(&mut inner, "区域截图已完成，结果窗口已打开".into());
-                active
-            } else {
-                None
+                match ev {
+                    tuojian_core::capture_lifecycle::CaptureEvent::Released => {
+                        released = inner.active.take();
+                        set_event(&mut inner, "区域截图已完成，结果窗口已打开".into());
+                    }
+                    tuojian_core::capture_lifecycle::CaptureEvent::HandoffLong => {
+                        if let Some(active) = inner.active.as_mut() {
+                            let pid = active.child.id();
+                            active.action = Action::Long;
+                            active.release = None;
+                            set_event(&mut inner, "长截图已启动".into());
+                            self.log
+                                .info(format!("action=region child={pid} handed off to long"));
+                        }
+                    }
+                    tuojian_core::capture_lifecycle::CaptureEvent::HandoffRecord => {
+                        if let Some(active) = inner.active.as_mut() {
+                            let pid = active.child.id();
+                            active.action = Action::Record;
+                            active.release = None;
+                            set_event(&mut inner, "录屏已启动".into());
+                            self.log
+                                .info(format!("action=region child={pid} handed off to record"));
+                        }
+                    }
+                }
             }
-        };
+        }
         if let Some(mut active) = released {
             let log = Arc::clone(&self.log);
             // Do not call finish_action: a later result exit must not overwrite
@@ -1017,6 +1059,58 @@ mod tests {
         assert!(service.launch(Action::Region, &[]).accepted);
         // A pin request must go through while a selector is open.
         assert!(service.launch(Action::PinLast, &[]).accepted);
+        service.stop();
+    }
+
+    #[test]
+    fn record_cancel_signals_active_recording_and_rejects_when_idle() {
+        let idle = busy_service("cancel-idle");
+        let resp = idle.launch(Action::Record, &["--cancel".into()]);
+        assert!(!resp.accepted && !resp.busy);
+        assert!(resp.message.unwrap_or_default().contains("没有正在进行"));
+        idle.stop();
+
+        let active = busy_service("cancel-active");
+        let pid = active.launch(Action::Record, &[]).pid.unwrap();
+        let cancelled = active.launch(Action::Record, &["--cancel".into()]);
+        assert!(cancelled.accepted && cancelled.toggled);
+        assert_eq!(cancelled.pid, Some(pid));
+        active.stop();
+    }
+
+    #[test]
+    fn region_handoff_to_record_updates_status_and_enables_toggle_finish() {
+        let service = busy_service("handoff-record");
+        let (receiver, sender) = tuojian_core::capture_lifecycle::channel().unwrap();
+        let pid = service.launch(Action::Region, &[]).pid.unwrap();
+        service.lock().active.as_mut().unwrap().release = Some(receiver);
+
+        sender.handoff_record().unwrap();
+        let snap = service.snapshot();
+        assert_eq!(snap.state, Some(State::Busy));
+        assert_eq!(snap.action.as_deref(), Some("record"));
+
+        let toggle = service.launch(Action::Record, &[]);
+        assert!(toggle.accepted && toggle.toggled);
+        assert_eq!(toggle.pid, Some(pid));
+        service.stop();
+    }
+
+    #[test]
+    fn region_handoff_to_long_updates_status_and_enables_toggle_finish() {
+        let service = busy_service("handoff-long");
+        let (receiver, sender) = tuojian_core::capture_lifecycle::channel().unwrap();
+        let pid = service.launch(Action::Region, &[]).pid.unwrap();
+        service.lock().active.as_mut().unwrap().release = Some(receiver);
+
+        sender.handoff_long().unwrap();
+        let snap = service.snapshot();
+        assert_eq!(snap.state, Some(State::Busy));
+        assert_eq!(snap.action.as_deref(), Some("long"));
+
+        let toggle = service.launch(Action::Long, &[]);
+        assert!(toggle.accepted && toggle.toggled);
+        assert_eq!(toggle.pid, Some(pid));
         service.stop();
     }
 

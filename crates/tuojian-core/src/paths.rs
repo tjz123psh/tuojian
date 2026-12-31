@@ -89,6 +89,11 @@ pub fn default_screenshot_dir() -> PathBuf {
     home().join("Pictures/Screenshots")
 }
 
+/// Screen recording output directory.
+pub fn default_video_dir() -> PathBuf {
+    home().join("Videos/录屏")
+}
+
 /// Latest user preference; writing callers use prefs::load_checked to reject damage.
 pub fn screenshot_dir() -> PathBuf {
     crate::prefs::load().resolved_output_dir()
