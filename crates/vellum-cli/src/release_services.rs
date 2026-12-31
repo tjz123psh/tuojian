@@ -750,7 +750,7 @@ fn vellum_comm(process: &Path) -> bool {
     let name = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     matches!(
         name,
-        b"vellum" | b"vellum-ui" | b"vellumctl" | b"vellum-tray"
+        b"vellum" | b"vellum-ui" | b"vellum-gpui" | b"vellumctl" | b"vellum-tray"
     )
 }
 
@@ -785,7 +785,13 @@ fn proc_activity_with_reader(
         };
         let name = executable.file_name().unwrap_or_default().to_string_lossy();
         let name = name.strip_suffix(" (deleted)").unwrap_or(&name);
-        if name == "vellum-ui" {
+        if name == "vellum-gpui" {
+            let mode = command_mode(&process)?;
+            if mode != b"--build-info-json" {
+                activity.busy = true;
+                return Ok(activity);
+            }
+        } else if name == "vellum-ui" {
             let mode = command_mode(&process)?;
             if !matches!(
                 mode.as_slice(),
@@ -1586,5 +1592,26 @@ mod tests {
                 .contains("时限")
         );
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+    #[test]
+    fn service_adapter_treats_live_vellum_gpui_as_busy_but_ignores_build_info_probe() {
+        let fixture = Fixture::new();
+        fixture.process(201, "vellum-gpui", "--build-info-json");
+        let idle = proc_activity(
+            &fixture.proc_root,
+            unsafe { libc::geteuid() },
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(!idle.busy);
+
+        fixture.process(202, "vellum-gpui", "region");
+        let busy = proc_activity(
+            &fixture.proc_root,
+            unsafe { libc::geteuid() },
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(busy.busy);
     }
 }

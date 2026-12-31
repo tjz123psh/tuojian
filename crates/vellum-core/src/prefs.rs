@@ -179,6 +179,11 @@ pub fn render_filename_template(
     Ok(rendered)
 }
 
+/// Renders an example filename stem for UI preview using the current local time.
+pub fn preview_filename_template(template: &str) -> io::Result<String> {
+    render_filename_template(template, "vellum", &chrono::Local::now())
+}
+
 pub fn path() -> PathBuf {
     paths::tray_config_path()
 }

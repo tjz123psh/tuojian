@@ -98,7 +98,10 @@ fn executable_location(executable: &Path) -> Option<(PathBuf, String)> {
         return None;
     }
     let name = executable.file_name()?.to_str()?;
-    if !matches!(name, "vellum" | "vellumctl" | "vellum-ui" | "vellum-tray") {
+    if !matches!(
+        name,
+        "vellum" | "vellumctl" | "vellum-ui" | "vellum-tray" | "vellum-gpui"
+    ) {
         return None;
     }
     let bin = executable.parent()?;

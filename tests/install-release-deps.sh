@@ -19,7 +19,7 @@ done
 
 # Real ELF binaries: the installer resolves ldd output, and a script would
 # abort the run before the package logic is reached.
-for program in vellum vellumctl vellum-ui vellum-tray; do
+for program in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
     cp /usr/bin/true "$TMP/pack/vellum-0.0.0-test/bin/$program"
     chmod 0755 "$TMP/pack/vellum-0.0.0-test/bin/$program"
 done

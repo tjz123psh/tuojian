@@ -45,13 +45,20 @@ package_for_library() {
         libgtk4-layer-shell.so*) printf 'gtk4-layer-shell' ;;
         libgtk-4.so*|libgdk-4.so*|libgdk_pixbuf-2.0.so*) printf 'gtk4' ;;
         libnotify.so*) printf 'libnotify' ;;
+        libxkbcommon-x11.so*) printf 'libxkbcommon-x11' ;;
+        libxkbcommon.so*) printf 'libxkbcommon' ;;
+        libxcb*.so*) printf 'libxcb' ;;
+        libwayland-client.so*) printf 'wayland' ;;
+        libvulkan.so*) printf 'vulkan-icd-loader' ;;
+        libfontconfig.so*) printf 'fontconfig' ;;
+        libfreetype.so*) printf 'freetype2' ;;
         *) printf '' ;;
     esac
 }
 
 collect_missing_libraries() {
     local program
-    for program in vellum vellumctl vellum-ui vellum-tray; do
+    for program in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
         ldd "$BUNDLE/bin/$program" 2>/dev/null | awk '/not found/ {print $1}'
     done | sort -u
 }
@@ -105,7 +112,7 @@ tar -xzf "$TMP/$ASSET" -C "$TMP" || die '解压失败'
 # can kill find with SIGPIPE and abort the install with no message at all.
 BUNDLE=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d -name 'vellum-*' -print -quit)
 [ -n "$BUNDLE" ] && [ -d "$BUNDLE" ] || die '发行包结构异常'
-for member in bin/vellum bin/vellumctl bin/vellum-ui bin/vellum-tray install.sh manifest.json; do
+for member in bin/vellum bin/vellumctl bin/vellum-ui bin/vellum-tray bin/vellum-gpui install.sh manifest.json; do
     [ -e "$BUNDLE/$member" ] || die "发行包缺少 $member"
 done
 

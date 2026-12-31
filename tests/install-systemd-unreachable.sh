@@ -16,7 +16,7 @@ cat > "$TMP/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 set -euo pipefail
 mkdir -p "${VELLUM_TEST_SRC:?}/target/release"
-for bin in vellum vellumctl vellum-ui vellum-tray; do
+for bin in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
 cat > "$VELLUM_TEST_SRC/target/release/$bin" <<'BINARY'
 #!/usr/bin/env bash
 # vellum-build-info-v1 marker: safe test binary, never a GUI.

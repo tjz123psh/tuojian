@@ -40,14 +40,14 @@ r=json.load(open(sys.argv[1]));m=json.load(open(sys.argv[2]))
 assert r['success'] is True and r['state']=='installed-pending-activation',r
 assert r['current']==m['release_id'],r
 PY
-for name in vellum vellumctl vellum-ui vellum-tray; do
+for name in vellum vellumctl vellum-ui vellum-tray vellum-gpui; do
     [[ -L "$BIN/$name" ]]
     "$BIN/$name" --build-info-json > "$TMP/$name.json"
 done
 python3 - "$BUNDLE/manifest.json" "$TMP" <<'PY'
 import json,sys,pathlib
 m=json.load(open(sys.argv[1]));r=pathlib.Path(sys.argv[2])
-for n in ['vellum','vellumctl','vellum-ui','vellum-tray']:
+for n in ['vellum','vellumctl','vellum-ui','vellum-tray','vellum-gpui']:
     assert json.load(open(r/(n+'.json')))==m['build'],n
 PY
 # Defaults must come from the actual managed instance, not the unrelated HOME.
@@ -62,7 +62,7 @@ import json,os,pathlib,sys
 r=json.load(open(sys.argv[1]));m=json.load(open(sys.argv[2]));root=pathlib.Path(sys.argv[3])
 assert r['success'] is True and r['current'] is None,r
 assert not (root/'releases'/m['release_id']).exists(),'program version retained unexpectedly'
-for n in ['vellum','vellumctl','vellum-ui','vellum-tray']:
+for n in ['vellum','vellumctl','vellum-ui','vellum-tray','vellum-gpui']:
     assert not os.path.lexists(pathlib.Path(sys.argv[4])/n),n
 for rel in ['systemd/user/vellum.service','systemd/user/vellum-tray.service','systemd/user/vellum-shortcuts.service','autostart/ai.vellum-shortcuts.desktop']:
     assert not os.path.lexists(pathlib.Path(sys.argv[5])/rel),rel

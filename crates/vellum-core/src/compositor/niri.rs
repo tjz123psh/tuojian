@@ -81,6 +81,21 @@ fn windows() -> Option<Vec<Value>> {
         .cloned()
 }
 
+/// Finds the newest niri window owned by `pid` matching an exact `app_id`.
+///
+/// Multi-window processes (viewer + pin + result + panel) need exact `app_id`
+/// matching so a delayed float never moves the wrong sibling window.
+pub(crate) fn window_for_pid_and_app_id(pid: u32, app_id: &str) -> Option<u64> {
+    windows()?
+        .iter()
+        .filter(|window| {
+            window.get("pid").and_then(Value::as_u64) == Some(u64::from(pid))
+                && window.get("app_id").and_then(Value::as_str) == Some(app_id)
+        })
+        .filter_map(|window| window.get("id").and_then(Value::as_u64))
+        .max()
+}
+
 /// Finds the niri window id owned by `pid`.
 pub(super) fn window_for_pid(pid: u32) -> Option<u64> {
     windows()?.iter().find_map(|window| {

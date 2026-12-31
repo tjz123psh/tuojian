@@ -2,7 +2,13 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-pub const BINARIES: [&str; 4] = ["vellum", "vellumctl", "vellum-ui", "vellum-tray"];
+pub const BINARIES: [&str; 5] = [
+    "vellum",
+    "vellumctl",
+    "vellum-ui",
+    "vellum-tray",
+    "vellum-gpui",
+];
 pub const RESOURCES: [&str; 11] = [
     "applications/ai.vellum.desktop",
     "applications/ai.vellum-panel.desktop",

@@ -30,6 +30,12 @@ jobs:
           dbus
           gtk4
           gtk4-layer-shell
+          wayland
+          libxkbcommon
+          libxkbcommon-x11
+          fontconfig
+          freetype2
+          vulkan-icd-loader
           xorg-server-xvfb
           xorg-xauth
 

@@ -1,0 +1,24 @@
+[package]
+name = "vellum-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GPUI-based Xuan Paper (古籍笺纸 · 乌丝栏) frontend for vellum"
+
+[[bin]]
+name = "vellum-gpui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+cosmic-text = "=0.19.0"
+gpui-kit.workspace = true
+image.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny-skia = "=0.12.0"
+vellum-core.workspace = true
+vellum-stitch.workspace = true
+vellum-text.workspace = true

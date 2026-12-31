@@ -23,7 +23,7 @@ import tarfile
 import tempfile
 import time
 
-BINARIES = ("vellum", "vellumctl", "vellum-ui", "vellum-tray")
+BINARIES = ("vellum", "vellumctl", "vellum-ui", "vellum-tray", "vellum-gpui")
 BUILD_FORMAT = "vellum-build-info-v1"
 RELEASE_FORMAT = "vellum-release-v1"
 BUILD_FIELDS = {

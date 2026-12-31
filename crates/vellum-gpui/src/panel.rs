@@ -1,0 +1,1260 @@
+//! 正式设置工作台（Batch 1 · 古籍笺纸 · 乌丝栏）。
+//!
+//! 真实读写 `~/.config/vellum/config.toml`、`tray.json` 与 `autostart.json`：
+//! - 所有修改仅在点击「落盘保存」后经跨进程锁 + 0600 原子写入生效；
+//! - API 密钥默认遮蔽显示，不在日志或状态栏回显任何敏感值。
+
+use crate::paper_texture::build_paper_texture;
+use crate::theme::{
+    CINNABAR, FONT_MONO, FONT_SERIF, INDIGO, INDIGO_WASH, INK_MUTED, INK_PRIMARY, INK_RULE_LIGHT,
+    JADE, JADE_WASH, OCHRE, OCHRE_WASH, PAPER_SLIP, SEAL_WASH, c,
+};
+use crate::widgets::{
+    SlipButtonKind, carved_button, field_block, ink_hairline, ledger_pair, letter_input, mini_seal,
+    page_heading, ruled_row, ruled_tabs, seal_chop, seal_toggle, spine_binding, status_stamp,
+    title_slip, wusilan_sheet, wusilan_window_shell,
+};
+use crate::window_chrome::{float_self_soon, floating_options, unique_window_id};
+use gpui_kit::component::{
+    input::{InputEvent, InputState},
+    scroll::ScrollableElement as _,
+};
+use gpui_kit::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use vellum_core::config::{OCR_ENGINE_API, OCR_ENGINE_BUILTIN};
+use vellum_core::prefs::Preferences;
+use vellum_core::{Config, autostart, io, paths, platform, prefs};
+
+pub const PANEL_W: u32 = 1140;
+pub const PANEL_H: u32 = 760;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelPage {
+    General,
+    Api,
+    Text,
+    Longshot,
+}
+
+impl PanelPage {
+    const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
+        (Self::General, "壹", "常规", "落盘与驻留"),
+        (Self::Api, "贰", "接口", "端点与秘钥"),
+        (Self::Text, "叁", "识译", "识字与译文"),
+        (Self::Longshot, "肆", "长卷", "阈值与诊断"),
+    ];
+}
+
+#[derive(Clone)]
+enum StatusTone {
+    Ok(SharedString),
+    Warn(SharedString),
+    Info(SharedString),
+    Error(SharedString),
+}
+
+pub fn open_panel_at(initial_tab: Option<&str>, cx: &mut App) {
+    let initial_page = match initial_tab {
+        Some("api" | "2") => PanelPage::Api,
+        Some("text" | "3") => PanelPage::Text,
+        Some("longshot" | "4") => PanelPage::Longshot,
+        _ => PanelPage::General,
+    };
+    let app_id = unique_window_id("panel");
+    let title = "Vellum · 素笺工作台".to_string();
+    let options = floating_options(app_id.clone(), PANEL_W, PANEL_H, false, true, cx);
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        float_self_soon(app_id, title, PANEL_W, PANEL_H);
+        cx.new(|cx| {
+            let mut view = PanelView::new(window, cx);
+            view.page = initial_page;
+            view
+        })
+    })
+    .detach();
+}
+
+struct PanelView {
+    paper_bg: Arc<RenderImage>,
+    page: PanelPage,
+
+    // 基线快照（用于跨进程三方合并）
+    base_cfg: Config,
+    base_prefs: Preferences,
+    base_autostart: bool,
+
+    // 可编辑开关 / 单选
+    pref_save: bool,
+    pref_copy: bool,
+    pref_always_preview: bool,
+    autostart_enabled: bool,
+    ocr_engine_idx: usize,
+    ocr_preprocess: bool,
+    key_visible: bool,
+
+    // 可编辑文本字段
+    output_dir: Entity<InputState>,
+    filename_template: Entity<InputState>,
+    api_base_url: Entity<InputState>,
+    api_key: Entity<InputState>,
+    api_key_env: Entity<InputState>,
+    api_proxy: Entity<InputState>,
+    api_timeout_s: Entity<InputState>,
+    llm_model: Entity<InputState>,
+    llm_fallbacks: Entity<InputState>,
+    llm_target_lang: Entity<InputState>,
+    llm_glossary: Entity<InputState>,
+    ocr_langs: Entity<InputState>,
+    ocr_upscale: Entity<InputState>,
+    ocr_api_model: Entity<InputState>,
+    ocr_api_timeout_s: Entity<InputState>,
+    ls_poll_ms: Entity<InputState>,
+    ls_min_shift: Entity<InputState>,
+    ls_max_diff: Entity<InputState>,
+
+    // 状态与接口探测
+    status: Option<StatusTone>,
+    probing: bool,
+    probed_models: Vec<String>,
+    dirty: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PanelView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let base_cfg = Config::load();
+        let base_prefs = prefs::load();
+        let base_autostart = autostart::login_enabled().unwrap_or(true);
+        let paper_bg = build_paper_texture(PANEL_W, PANEL_H);
+
+        let mk_input =
+            |cx: &mut Context<Self>, window: &mut Window, val: String, ph: &'static str| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(ph)
+                        .default_value(val)
+                })
+            };
+
+        let output_dir = mk_input(
+            cx,
+            window,
+            base_prefs.output_dir.clone(),
+            "留空使用 ~/Pictures/Screenshots",
+        );
+        let filename_template = mk_input(
+            cx,
+            window,
+            base_prefs.filename_template.clone(),
+            "{kind}-{date}_{time}",
+        );
+        let api_base_url = mk_input(
+            cx,
+            window,
+            base_cfg.api.base_url.clone(),
+            "https://api.openai.com/v1",
+        );
+        let api_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("留空则读取环境变量")
+                .default_value(base_cfg.api.api_key.clone())
+                .masked(true)
+        });
+        let api_key_env = mk_input(
+            cx,
+            window,
+            base_cfg.api.api_key_env.clone(),
+            "VELLUM_API_KEY",
+        );
+        let api_proxy = mk_input(
+            cx,
+            window,
+            base_cfg.api.proxy.clone(),
+            "留空跟随环境变量；填 none 直连",
+        );
+        let api_timeout_s = mk_input(cx, window, base_cfg.api.timeout_s.to_string(), "60");
+        let llm_model = mk_input(cx, window, base_cfg.llm.model.clone(), "gpt-4o-mini");
+        let llm_fallbacks = mk_input(
+            cx,
+            window,
+            base_cfg.llm.fallback_models.join(", "),
+            "以逗号分隔多个备用模型",
+        );
+        let llm_target_lang = mk_input(cx, window, base_cfg.llm.target_lang.clone(), "简体中文");
+        let llm_glossary = mk_input(
+            cx,
+            window,
+            base_cfg.llm.glossary.join(", "),
+            "例：Vellum, API=接口",
+        );
+        let ocr_langs = mk_input(cx, window, base_cfg.ocr.langs.clone(), "chi_sim+eng");
+        let ocr_upscale = mk_input(cx, window, format!("{:.1}", base_cfg.ocr.upscale), "3.0");
+        let ocr_api_model = mk_input(
+            cx,
+            window,
+            base_cfg.ocr.api_model.clone(),
+            "留空则复用翻译主模型",
+        );
+        let ocr_api_timeout_s = mk_input(cx, window, base_cfg.ocr.api_timeout_s.to_string(), "60");
+        let ls_poll_ms = mk_input(cx, window, base_cfg.longshot.poll_ms.to_string(), "0");
+        let ls_min_shift = mk_input(cx, window, base_cfg.longshot.min_shift_px.to_string(), "4");
+        let ls_max_diff = mk_input(
+            cx,
+            window,
+            format!("{:.1}", base_cfg.longshot.max_diff),
+            "9.0",
+        );
+
+        let all_inputs = [
+            &output_dir,
+            &filename_template,
+            &api_base_url,
+            &api_key,
+            &api_key_env,
+            &api_proxy,
+            &api_timeout_s,
+            &llm_model,
+            &llm_fallbacks,
+            &llm_target_lang,
+            &llm_glossary,
+            &ocr_langs,
+            &ocr_upscale,
+            &ocr_api_model,
+            &ocr_api_timeout_s,
+            &ls_poll_ms,
+            &ls_min_shift,
+            &ls_max_diff,
+        ];
+        let mut subs = Vec::with_capacity(all_inputs.len());
+        for entity in all_inputs {
+            subs.push(cx.subscribe_in(entity, window, |this, _, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.dirty = true;
+                    cx.notify();
+                } else if matches!(ev, InputEvent::Focus | InputEvent::Blur) {
+                    cx.notify();
+                }
+            }));
+        }
+
+        Self {
+            paper_bg,
+            page: PanelPage::General,
+            pref_save: base_prefs.save,
+            pref_copy: base_prefs.copy,
+            pref_always_preview: base_prefs.always_preview,
+            autostart_enabled: base_autostart,
+            ocr_engine_idx: if base_cfg.ocr.uses_api() { 1 } else { 0 },
+            ocr_preprocess: base_cfg.ocr.preprocess,
+            key_visible: false,
+            base_cfg,
+            base_prefs,
+            base_autostart,
+            output_dir,
+            filename_template,
+            api_base_url,
+            api_key,
+            api_key_env,
+            api_proxy,
+            api_timeout_s,
+            llm_model,
+            llm_fallbacks,
+            llm_target_lang,
+            llm_glossary,
+            ocr_langs,
+            ocr_upscale,
+            ocr_api_model,
+            ocr_api_timeout_s,
+            ls_poll_ms,
+            ls_min_shift,
+            ls_max_diff,
+            status: None,
+            probing: false,
+            probed_models: Vec::new(),
+            dirty: false,
+            _subscriptions: subs,
+        }
+    }
+
+    fn collect_config(&self, cx: &App) -> Result<Config, String> {
+        let mut cfg = self.base_cfg.clone();
+        cfg.api.base_url = self.api_base_url.read(cx).value().trim().to_string();
+        cfg.api.api_key = self.api_key.read(cx).value().to_string();
+        cfg.api.api_key_env = self.api_key_env.read(cx).value().trim().to_string();
+        cfg.api.proxy = self.api_proxy.read(cx).value().trim().to_string();
+        cfg.api.timeout_s = parse_u64(&self.api_timeout_s.read(cx).value(), "接口超时", 1..=600)?;
+
+        cfg.llm.model = self.llm_model.read(cx).value().trim().to_string();
+        cfg.llm.fallback_models = split_csv(&self.llm_fallbacks.read(cx).value());
+        cfg.llm.target_lang = self.llm_target_lang.read(cx).value().trim().to_string();
+        cfg.llm.glossary = split_csv(&self.llm_glossary.read(cx).value());
+
+        cfg.ocr.engine = if self.ocr_engine_idx == 1 {
+            OCR_ENGINE_API.into()
+        } else {
+            OCR_ENGINE_BUILTIN.into()
+        };
+        cfg.ocr.langs = self.ocr_langs.read(cx).value().trim().to_string();
+        cfg.ocr.preprocess = self.ocr_preprocess;
+        cfg.ocr.upscale = parse_f32(
+            &self.ocr_upscale.read(cx).value(),
+            "OCR 放大倍数",
+            1.0..=6.0,
+        )?;
+        cfg.ocr.api_model = self.ocr_api_model.read(cx).value().trim().to_string();
+        cfg.ocr.api_timeout_s = parse_u64(
+            &self.ocr_api_timeout_s.read(cx).value(),
+            "OCR 超时",
+            1..=600,
+        )?;
+
+        cfg.longshot.poll_ms = parse_u64(&self.ls_poll_ms.read(cx).value(), "采样间隔", 0..=1000)?;
+        cfg.longshot.min_shift_px =
+            parse_u64(&self.ls_min_shift.read(cx).value(), "最小位移", 1..=200)? as u32;
+        cfg.longshot.max_diff = parse_f32(
+            &self.ls_max_diff.read(cx).value(),
+            "最大差异阈值",
+            0.5..=60.0,
+        )?;
+        Ok(cfg)
+    }
+
+    fn collect_prefs(&self, cx: &App) -> Preferences {
+        Preferences {
+            save: self.pref_save,
+            copy: self.pref_copy,
+            output_dir: self.output_dir.read(cx).value().trim().to_string(),
+            filename_template: self.filename_template.read(cx).value().trim().to_string(),
+            always_preview: self.pref_always_preview,
+        }
+    }
+
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        let cfg = match self.collect_config(cx) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.status = Some(StatusTone::Error(msg.into()));
+                cx.notify();
+                return;
+            }
+        };
+        let edited_prefs = self.collect_prefs(cx);
+        if let Err(err) = edited_prefs.check_output_directory() {
+            self.status = Some(StatusTone::Error(format!("输出设置无效：{err}").into()));
+            cx.notify();
+            return;
+        }
+        let (merged_cfg, merged_prefs) =
+            match cfg.save_settings(&self.base_cfg, &self.base_prefs, &edited_prefs) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.status = Some(StatusTone::Error(format!("保存失败：{err}").into()));
+                    cx.notify();
+                    return;
+                }
+            };
+
+        let mut autostart_note = "";
+        if self.autostart_enabled != self.base_autostart
+            && let Some(config_home) = config_home_dir()
+        {
+            match autostart::save_at(&config_home, self.autostart_enabled) {
+                Ok(()) => {
+                    self.base_autostart = self.autostart_enabled;
+                    autostart_note = "（自启偏好已更新）";
+                }
+                Err(err) => {
+                    self.base_cfg = merged_cfg;
+                    self.base_prefs = merged_prefs;
+                    self.dirty = false;
+                    self.status = Some(StatusTone::Warn(
+                        format!("设置已落盘，但自启偏好未保存：{err}").into(),
+                    ));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        self.base_cfg = merged_cfg;
+        self.base_prefs = merged_prefs;
+        self.dirty = false;
+        self.status = Some(StatusTone::Ok(format!("已落盘保存{autostart_note}").into()));
+        cx.notify();
+    }
+
+    fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.base_cfg.clone();
+        let p = self.base_prefs.clone();
+        self.pref_save = p.save;
+        self.pref_copy = p.copy;
+        self.pref_always_preview = p.always_preview;
+        self.autostart_enabled = self.base_autostart;
+        self.ocr_engine_idx = if cfg.ocr.uses_api() { 1 } else { 0 };
+        self.ocr_preprocess = cfg.ocr.preprocess;
+
+        self.output_dir
+            .update(cx, |s, cx| s.set_value(p.output_dir, window, cx));
+        self.filename_template
+            .update(cx, |s, cx| s.set_value(p.filename_template, window, cx));
+        self.api_base_url
+            .update(cx, |s, cx| s.set_value(cfg.api.base_url, window, cx));
+        self.api_key
+            .update(cx, |s, cx| s.set_value(cfg.api.api_key, window, cx));
+        self.api_key_env
+            .update(cx, |s, cx| s.set_value(cfg.api.api_key_env, window, cx));
+        self.api_proxy
+            .update(cx, |s, cx| s.set_value(cfg.api.proxy, window, cx));
+        self.api_timeout_s.update(cx, |s, cx| {
+            s.set_value(cfg.api.timeout_s.to_string(), window, cx)
+        });
+        self.llm_model
+            .update(cx, |s, cx| s.set_value(cfg.llm.model, window, cx));
+        self.llm_fallbacks.update(cx, |s, cx| {
+            s.set_value(cfg.llm.fallback_models.join(", "), window, cx)
+        });
+        self.llm_target_lang
+            .update(cx, |s, cx| s.set_value(cfg.llm.target_lang, window, cx));
+        self.llm_glossary.update(cx, |s, cx| {
+            s.set_value(cfg.llm.glossary.join(", "), window, cx)
+        });
+        self.ocr_langs
+            .update(cx, |s, cx| s.set_value(cfg.ocr.langs, window, cx));
+        self.ocr_upscale.update(cx, |s, cx| {
+            s.set_value(format!("{:.1}", cfg.ocr.upscale), window, cx)
+        });
+        self.ocr_api_model
+            .update(cx, |s, cx| s.set_value(cfg.ocr.api_model, window, cx));
+        self.ocr_api_timeout_s.update(cx, |s, cx| {
+            s.set_value(cfg.ocr.api_timeout_s.to_string(), window, cx)
+        });
+        self.ls_poll_ms.update(cx, |s, cx| {
+            s.set_value(cfg.longshot.poll_ms.to_string(), window, cx)
+        });
+        self.ls_min_shift.update(cx, |s, cx| {
+            s.set_value(cfg.longshot.min_shift_px.to_string(), window, cx)
+        });
+        self.ls_max_diff.update(cx, |s, cx| {
+            s.set_value(format!("{:.1}", cfg.longshot.max_diff), window, cx)
+        });
+
+        self.dirty = false;
+        self.status = Some(StatusTone::Info("已复原至当前落盘配置".into()));
+        cx.notify();
+    }
+
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        if self.probing {
+            return;
+        }
+        let cfg = match self.collect_config(cx) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.status = Some(StatusTone::Error(msg.into()));
+                cx.notify();
+                return;
+            }
+        };
+        let timeout = Duration::from_secs(cfg.api.timeout_s.clamp(5, 30));
+        let api = cfg.api;
+        self.probing = true;
+        self.status = Some(StatusTone::Info("正在探测接口模型列表…".into()));
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { vellum_text::probe(&api, timeout) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.probing = false;
+                match result {
+                    Ok(models) => {
+                        let count = models.len();
+                        this.probed_models = models.into_iter().take(6).collect();
+                        this.status = Some(StatusTone::Ok(
+                            format!("接口连通 · 返回 {count} 个模型").into(),
+                        ));
+                    }
+                    Err(err) => {
+                        this.status = Some(StatusTone::Error(format!("探测失败：{err}").into()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_clipboard_tool(&mut self, tool: &'static str, cx: &mut Context<Self>) {
+        let Some(img) = io::paste_image() else {
+            self.status = Some(StatusTone::Warn("剪贴板中未找到可用图片".into()));
+            cx.notify();
+            return;
+        };
+        match tool {
+            "preview" => crate::preview::open_preview_image(Arc::new(img), "剪贴板图片".into(), cx),
+            "pin" => crate::pin::open_pin_image(Arc::new(img), cx),
+            "ocr" => crate::result::open_result_for_image(Arc::new(img), cx),
+            _ => {}
+        }
+    }
+
+    fn render_spine(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(222.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(hsla(0.105, 0.28, 0.87, 0.72))
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .pb(px(14.))
+                            .border_b_1()
+                            .border_color(c(INK_RULE_LIGHT))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(seal_chop("笺", 36.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SERIF)
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(INK_PRIMARY))
+                                            .child("Vellum"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SERIF)
+                                            .text_size(px(11.))
+                                            .text_color(c(INK_MUTED))
+                                            .child("撷影 · 批注 · 识字"),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex().flex_col().gap(px(7.)).children(
+                        PanelPage::ALL.into_iter().map(|(page, num, title, hint)| {
+                            let active = self.page == page;
+                            title_slip(
+                                ("panel-nav", page as usize),
+                                num,
+                                title,
+                                hint,
+                                active,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.page = page;
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .pt(px(10.))
+                            .border_t_1()
+                            .border_color(c(INK_RULE_LIGHT))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .font_family(FONT_SERIF)
+                                    .text_size(px(11.))
+                                    .text_color(c(INK_MUTED))
+                                    .child("剪贴板快捷"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .child(carved_button(
+                                        "q-preview",
+                                        "看图",
+                                        SlipButtonKind::PaperSecondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_clipboard_tool("preview", cx);
+                                        }),
+                                    ))
+                                    .child(carved_button(
+                                        "q-pin",
+                                        "钉图",
+                                        SlipButtonKind::PaperSecondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_clipboard_tool("pin", cx);
+                                        }),
+                                    ))
+                                    .child(carved_button(
+                                        "q-ocr",
+                                        "识字",
+                                        SlipButtonKind::PaperSecondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_clipboard_tool("ocr", cx);
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(c(INK_RULE_LIGHT))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(c(INK_MUTED))
+                                    .child(format!("v{}", vellum_core::VERSION)),
+                            )
+                            .child(mini_seal("素宣")),
+                    ),
+            )
+            .child(spine_binding())
+    }
+
+    fn render_general(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dir_focused = self.output_dir.read(cx).focus_handle(cx).is_focused(window);
+        let tpl_focused = self
+            .filename_template
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_heading(
+                "常规",
+                "卷壹",
+                "控制普通截图落盘、剪贴板复制、预览行为与开机驻留；保存后立即生效。",
+                "素宣轻墨",
+            ))
+            .child(wusilan_sheet(
+                "成图与驻留",
+                "日常偏好",
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ruled_row(
+                        "默认保存图片文件",
+                        "截图完成后按下方目录与命名模板自动落盘。",
+                        seal_toggle(
+                            "p-save",
+                            self.pref_save,
+                            cx.listener(|this, _, _, cx| {
+                                this.pref_save = !this.pref_save;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "默认复制至剪贴板",
+                        "仅影响普通区域截图；长截图完成时默认始终复制全图。",
+                        seal_toggle(
+                            "p-copy",
+                            self.pref_copy,
+                            cx.listener(|this, _, _, cx| {
+                                this.pref_copy = !this.pref_copy;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "完成后打开查看器",
+                        "开启后每次截图都会在宣纸查看器中展卷预览。",
+                        seal_toggle(
+                            "p-prev",
+                            self.pref_always_preview,
+                            cx.listener(|this, _, _, cx| {
+                                this.pref_always_preview = !this.pref_always_preview;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "开机随席驻留",
+                        "随会话启动截图守护与系统托盘，不改动合成器快捷键。",
+                        seal_toggle(
+                            "p-auto",
+                            self.autostart_enabled,
+                            cx.listener(|this, _, _, cx| {
+                                this.autostart_enabled = !this.autostart_enabled;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            ))
+            .child(wusilan_sheet(
+                "落盘路径与命名",
+                "输出位置",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(field_block(
+                        "保存目录",
+                        "绝对路径；留空使用默认目录",
+                        letter_input(&self.output_dir, dir_focused),
+                    ))
+                    .child(field_block(
+                        "文件名模板",
+                        "占位符：{kind} 类型 / {date} 日期 / {time} 时间",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(letter_input(&self.filename_template, tpl_focused))
+                            .child({
+                                let raw =
+                                    self.filename_template.read(cx).value().trim().to_string();
+                                match prefs::preview_filename_template(&raw) {
+                                    Ok(stem) => div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.5))
+                                        .text_color(c(JADE))
+                                        .child(format!("示例：{stem}.png（落盘时附微秒防重名）"))
+                                        .into_any_element(),
+                                    Err(err) => div()
+                                        .font_family(FONT_SERIF)
+                                        .text_size(px(11.5))
+                                        .text_color(c(CINNABAR))
+                                        .child(format!("模板无效：{err}"))
+                                        .into_any_element(),
+                                }
+                            }),
+                    )),
+            ))
+    }
+
+    fn render_api(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let base_f = self
+            .api_base_url
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let key_f = self.api_key.read(cx).focus_handle(cx).is_focused(window);
+        let env_f = self
+            .api_key_env
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let proxy_f = self.api_proxy.read(cx).focus_handle(cx).is_focused(window);
+        let timeout_f = self
+            .api_timeout_s
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_heading(
+                "接口",
+                "卷贰",
+                "翻译与视觉 OCR 共用一套 OpenAI 兼容接口；秘钥文件以 0600 权限原子保存。",
+                "凭信通达",
+            ))
+            .child(wusilan_sheet(
+                "服务端点与秘钥",
+                "兼容 /v1",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(field_block(
+                        "接口地址（base_url）",
+                        "填至 /v1，不含 /chat/completions",
+                        letter_input(&self.api_base_url, base_f),
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .py(px(3.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SERIF)
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(INK_PRIMARY))
+                                            .child("内联秘钥（api_key）"),
+                                    )
+                                    .child(carved_button(
+                                        "btn-toggle-key",
+                                        if self.key_visible { "隐去" } else { "显露" },
+                                        SlipButtonKind::GhostInk,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.key_visible = !this.key_visible;
+                                            let masked = !this.key_visible;
+                                            this.api_key.update(cx, |s, cx| {
+                                                s.set_masked(masked, window, cx)
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(letter_input(&self.api_key, key_f)),
+                    )
+                    .child(field_block(
+                        "秘钥环境变量名",
+                        "内联留空时依次尝试此变量、VELLUM_API_KEY、OPENAI_API_KEY",
+                        letter_input(&self.api_key_env, env_f),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(20.))
+                            .child(div().flex_1().child(field_block(
+                                "HTTP 代理",
+                                "留空跟随系统；填 none 强制直连",
+                                letter_input(&self.api_proxy, proxy_f),
+                            )))
+                            .child(div().w(px(160.)).child(field_block(
+                                "超时（秒）",
+                                "1–600",
+                                letter_input(&self.api_timeout_s, timeout_f),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(c(INK_MUTED))
+                                    .child(if self.probed_models.is_empty() {
+                                        "探测结果仅显示前 6 个模型名称".to_string()
+                                    } else {
+                                        format!("示例：{}", self.probed_models.join(", "))
+                                    }),
+                            )
+                            .child(carved_button(
+                                "btn-probe",
+                                if self.probing {
+                                    "探测中…"
+                                } else {
+                                    "测通并取模型"
+                                },
+                                SlipButtonKind::PaperSecondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.test_connection(cx);
+                                }),
+                            )),
+                    ),
+            ))
+    }
+
+    fn render_text(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let langs_f = self.ocr_langs.read(cx).focus_handle(cx).is_focused(window);
+        let up_f = self
+            .ocr_upscale
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let omodel_f = self
+            .ocr_api_model
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let oto_f = self
+            .ocr_api_timeout_s
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let model_f = self.llm_model.read(cx).focus_handle(cx).is_focused(window);
+        let fb_f = self
+            .llm_fallbacks
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let tl_f = self
+            .llm_target_lang
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let gl_f = self
+            .llm_glossary
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(page_heading(
+                "识译",
+                "卷叁",
+                "内置 Tesseract 离线可用；切换视觉模型后若请求失败仍自动回退至本地引擎。",
+                "识字辨音",
+            ))
+            .child(wusilan_sheet(
+                "OCR 识字引擎",
+                "内置 / 视觉模型",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(ruled_row(
+                        "识别方式",
+                        "下方语言包 / 预处理 / 放大仅作用于本地 Tesseract。",
+                        ruled_tabs(
+                            "ocr-mode",
+                            &["内置 Tesseract", "API 视觉模型"],
+                            self.ocr_engine_idx,
+                            cx.listener(|this, idx, _, cx| {
+                                this.ocr_engine_idx = *idx;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(ink_hairline())
+                    .child(ruled_row(
+                        "图像预处理",
+                        "自动增强暗淡字色、渐变与低对比度干扰背景。",
+                        seal_toggle(
+                            "ocr-prep",
+                            self.ocr_preprocess,
+                            cx.listener(|this, _, _, cx| {
+                                this.ocr_preprocess = !this.ocr_preprocess;
+                                this.dirty = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(16.))
+                            .child(div().flex_1().child(field_block(
+                                "语言包",
+                                "chi_sim+eng",
+                                letter_input(&self.ocr_langs, langs_f),
+                            )))
+                            .child(div().w(px(120.)).child(field_block(
+                                "放大倍数",
+                                "1.0–6.0",
+                                letter_input(&self.ocr_upscale, up_f),
+                            )))
+                            .child(div().flex_1().child(field_block(
+                                "视觉模型",
+                                "留空复用主模型",
+                                letter_input(&self.ocr_api_model, omodel_f),
+                            )))
+                            .child(div().w(px(108.)).child(field_block(
+                                "超时（秒）",
+                                "1–600",
+                                letter_input(&self.ocr_api_timeout_s, oto_f),
+                            ))),
+                    ),
+            ))
+            .child(wusilan_sheet(
+                "译文与术语表",
+                "API 翻译",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(16.))
+                            .child(div().flex_1().child(field_block(
+                                "主翻译模型",
+                                "OpenAI 兼容模型 ID",
+                                letter_input(&self.llm_model, model_f),
+                            )))
+                            .child(div().w(px(180.)).child(field_block(
+                                "目标语言",
+                                "默认简体中文",
+                                letter_input(&self.llm_target_lang, tl_f),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(16.))
+                            .child(div().flex_1().child(field_block(
+                                "备用模型",
+                                "逗号分隔；仅拒绝时顺延",
+                                letter_input(&self.llm_fallbacks, fb_f),
+                            )))
+                            .child(div().flex_1().child(field_block(
+                                "术语表",
+                                "原样或 API=接口，逗号分隔",
+                                letter_input(&self.llm_glossary, gl_f),
+                            ))),
+                    ),
+            ))
+    }
+
+    fn render_longshot(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let poll_f = self.ls_poll_ms.read(cx).focus_handle(cx).is_focused(window);
+        let shift_f = self
+            .ls_min_shift
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let diff_f = self
+            .ls_max_diff
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let ctl = platform::window_control();
+        let cap = platform::detect_capture_capability();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(page_heading(
+                "长卷",
+                "卷肆",
+                "长截图拼接阈值与运行能力诊断；UI 本身不绑定具体合成器。",
+                "长卷续接",
+            ))
+            .child(wusilan_sheet(
+                "拼接与采样阈值",
+                "默认已过回归",
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(18.))
+                    .child(div().flex_1().child(field_block(
+                        "最小采样间隔（ms）",
+                        "0 为紧接连续采样",
+                        letter_input(&self.ls_poll_ms, poll_f),
+                    )))
+                    .child(div().flex_1().child(field_block(
+                        "最小有效位移（px）",
+                        "1–200",
+                        letter_input(&self.ls_min_shift, shift_f),
+                    )))
+                    .child(div().flex_1().child(field_block(
+                        "最大重叠差异",
+                        "越低越严格，默认 9.0",
+                        letter_input(&self.ls_max_diff, diff_f),
+                    ))),
+            ))
+            .child(wusilan_sheet(
+                "运行环境诊断",
+                "能力探测",
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ledger_pair("抓屏能力", cap.label()))
+                    .child(ledger_pair("窗口增强适配", ctl.name()))
+                    .child(ledger_pair(
+                        "配置文件",
+                        short_home_path(&paths::config_path()),
+                    ))
+                    .child(ledger_pair("偏好文件", short_home_path(&prefs::path()))),
+            ))
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let status_el = match &self.status {
+            Some(StatusTone::Ok(msg)) => {
+                status_stamp(msg.clone(), JADE, JADE_WASH).into_any_element()
+            }
+            Some(StatusTone::Warn(msg)) => {
+                status_stamp(msg.clone(), OCHRE, OCHRE_WASH).into_any_element()
+            }
+            Some(StatusTone::Info(msg)) => {
+                status_stamp(msg.clone(), INDIGO, INDIGO_WASH).into_any_element()
+            }
+            Some(StatusTone::Error(msg)) => {
+                status_stamp(msg.clone(), CINNABAR, SEAL_WASH).into_any_element()
+            }
+            None if self.dirty => {
+                status_stamp("有未落盘改动", OCHRE, OCHRE_WASH).into_any_element()
+            }
+            None => div()
+                .font_family(FONT_SERIF)
+                .text_size(px(12.))
+                .text_color(c(INK_MUTED))
+                .child("改动仅在点击「落盘保存」后生效")
+                .into_any_element(),
+        };
+
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(24.))
+            .py(px(10.))
+            .border_t_1()
+            .border_color(c(INK_RULE_LIGHT))
+            .bg(c(PAPER_SLIP))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(status_el)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(carved_button(
+                        "panel-reset",
+                        "复原初值",
+                        SlipButtonKind::PaperSecondary,
+                        cx.listener(|this, _, window, cx| {
+                            this.reset_form(window, cx);
+                        }),
+                    ))
+                    .child(carved_button(
+                        "panel-save",
+                        "落盘保存",
+                        SlipButtonKind::SealPrimary,
+                        cx.listener(|this, _, _, cx| {
+                            this.save_all(cx);
+                        }),
+                    )),
+            )
+    }
+}
+
+impl Render for PanelView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(
+                div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                    div()
+                        .max_w(px(860.))
+                        .px(px(24.))
+                        .py(px(16.))
+                        .child(match self.page {
+                            PanelPage::General => {
+                                self.render_general(window, cx).into_any_element()
+                            }
+                            PanelPage::Api => self.render_api(window, cx).into_any_element(),
+                            PanelPage::Text => self.render_text(window, cx).into_any_element(),
+                            PanelPage::Longshot => {
+                                self.render_longshot(window, cx).into_any_element()
+                            }
+                        }),
+                ),
+            )
+            .child(self.render_footer(cx));
+
+        let body = div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .child(self.render_spine(cx))
+            .child(content);
+
+        wusilan_window_shell(
+            self.paper_bg.clone(),
+            "素笺 · Vellum",
+            "工作台",
+            body,
+            |_, window, _| {
+                window.remove_window();
+            },
+        )
+        .on_key_down(|ev, window, cx| {
+            if ev.keystroke.key == "escape" {
+                window.remove_window();
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split([',', '，'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn parse_u64(raw: &str, name: &str, range: std::ops::RangeInclusive<u64>) -> Result<u64, String> {
+    let val = raw
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{name}需为整数"))?;
+    if !range.contains(&val) {
+        return Err(format!("{name}范围需在 {}–{}", range.start(), range.end()));
+    }
+    Ok(val)
+}
+
+fn parse_f32(raw: &str, name: &str, range: std::ops::RangeInclusive<f32>) -> Result<f32, String> {
+    let val = raw
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| format!("{name}需为数字"))?;
+    if !val.is_finite() || !range.contains(&val) {
+        return Err(format!("{name}范围需在 {}–{}", range.start(), range.end()));
+    }
+    Ok(val)
+}
+
+fn config_home_dir() -> Option<PathBuf> {
+    paths::config_path()
+        .parent()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+}
+
+fn short_home_path(path: &std::path::Path) -> String {
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(rel) = path.strip_prefix(home)
+    {
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}

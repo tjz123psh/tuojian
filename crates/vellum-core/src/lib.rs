@@ -16,6 +16,7 @@ pub mod image_limits;
 pub mod io;
 pub mod longshot_trace;
 pub mod paths;
+pub mod platform;
 pub mod prefs;
 pub mod proc;
 pub mod session_env;

@@ -136,7 +136,13 @@ fn make_bundle(sandbox: &Sandbox, id: &str) -> PathBuf {
         "#!/bin/sh\n# vellum-build-info-v1\n[ \"$#\" = 1 ] && [ \"$1\" = --build-info-json ] || exit 87\nprintf '%s\\n' '{encoded}'\n"
     );
     let mut files = Vec::new();
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         let path = format!("bin/{name}");
         put(&bundle.join(&path), script.as_bytes(), true);
         files.push(serde_json::json!({"path":path,"size":script.len(),"sha256":digest(script.as_bytes()),"executable":true}));
@@ -203,7 +209,13 @@ fn make_bundle(sandbox: &Sandbox, id: &str) -> PathBuf {
 /// Resource donor for pre-build-info installations, never passed as a modern bundle.
 fn make_legacy_fixture(sandbox: &Sandbox) -> PathBuf {
     let directory = make_bundle(sandbox, "legacy-original");
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         let script = format!("#!/bin/sh\n# retired legacy fixture {name}\nexit 87\n");
         put(&directory.join("bin").join(name), script.as_bytes(), true);
     }
@@ -508,7 +520,13 @@ fn pending_fresh_install_can_uninstall_without_repair_or_activation() {
         );
         assert!(current_id(&sandbox).is_none());
         assert!(!old_release(&sandbox).exists());
-        for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+        for name in [
+            "vellum",
+            "vellumctl",
+            "vellum-ui",
+            "vellum-tray",
+            "vellum-gpui",
+        ] {
             assert!(fs::symlink_metadata(sandbox.bin().join(name)).is_err());
         }
         sandbox.assert_user_data_untouched();
@@ -553,7 +571,13 @@ fn modern_regular_deployment_is_not_misclassified_as_legacy_or_probed() {
     let next = make_bundle(&sandbox, "release-b");
     populate_legacy_resources(&sandbox, &modern);
     let probe = sandbox.dir.join("must-not-probe-modern-regular");
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         let script = format!(
             "#!/bin/sh\n# vellum-build-info-v1\nprintf executed > '{}'\nexit 87\n",
             probe.display()
@@ -604,7 +628,13 @@ fn pending_legacy_adoption_cancellation_keeps_original_regular_entries() {
     let legacy = make_legacy_fixture(&sandbox);
     let next = make_bundle(&sandbox, "release-b");
     populate_legacy_resources(&sandbox, &legacy);
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         put(
             &sandbox.bin().join(name),
             &fs::read(legacy.join("bin").join(name)).unwrap(),
@@ -907,7 +937,13 @@ fn assert_current_complete(sandbox: &Sandbox) {
     let directory = sandbox.root().join("releases").join(&id);
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("manifest.json")).unwrap()).unwrap();
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         let path = format!("bin/{name}");
         let bytes = fs::read(directory.join(&path)).unwrap();
         let entry = manifest["files"]
@@ -1759,17 +1795,29 @@ fn legacy_adoption_requires_explicit_permission_and_retains_a_rollback_version()
     let legacy = make_legacy_fixture(&sandbox);
     populate_legacy_resources(&sandbox, &legacy);
     let next = make_bundle(&sandbox, "release-b");
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         put(
             &sandbox.bin().join(name),
             &fs::read(legacy.join("bin").join(name)).unwrap(),
             true,
         );
     }
-    let original: Vec<_> = ["vellum", "vellumctl", "vellum-ui", "vellum-tray"]
-        .into_iter()
-        .map(|name| (name, fs::read(sandbox.bin().join(name)).unwrap()))
-        .collect();
+    let original: Vec<_> = [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ]
+    .into_iter()
+    .map(|name| (name, fs::read(sandbox.bin().join(name)).unwrap()))
+    .collect();
     let mut services = FakeServices::default();
     assert!(
         execute(
@@ -2149,7 +2197,13 @@ fn killed_legacy_backup_never_destroys_original_regular_binaries() {
     populate_legacy_resources(&sandbox, &legacy);
     make_bundle(&sandbox, "release-b");
     let mut originals = Vec::new();
-    for name in ["vellum", "vellumctl", "vellum-ui", "vellum-tray"] {
+    for name in [
+        "vellum",
+        "vellumctl",
+        "vellum-ui",
+        "vellum-tray",
+        "vellum-gpui",
+    ] {
         let bytes = fs::read(legacy.join("bin").join(name)).unwrap();
         put(&sandbox.bin().join(name), &bytes, true);
         originals.push((name, bytes));

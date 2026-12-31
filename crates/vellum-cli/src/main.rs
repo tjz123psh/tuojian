@@ -306,11 +306,11 @@ fn run() -> anyhow::Result<u8> {
         }
         Command::PinLast => capture(Action::PinLast, &OutputFlags::default(), &[]),
         Command::Tray => handover(ui::TRAY_BINARY, &[]),
-        Command::Panel => handover(ui::UI_BINARY, &["panel".to_string()]),
+        Command::Panel => handover(ui::active_ui_binary(), &["panel".to_string()]),
         Command::Preview { path } => {
             let path = std::fs::canonicalize(path)?;
             handover(
-                ui::UI_BINARY,
+                ui::active_ui_binary(),
                 &[
                     "preview-file".to_string(),
                     path.to_string_lossy().into_owned(),
@@ -327,14 +327,14 @@ fn run() -> anyhow::Result<u8> {
         Command::DebugCapture { output } => {
             let mut args = vec!["debug-capture".to_string()];
             args.extend(output.forwarded());
-            handover(ui::UI_BINARY, &args)
+            handover(ui::active_ui_binary(), &args)
         }
         Command::PinFile { path, cleanup } => {
             let mut args = vec!["pin-file".to_string(), path];
             if cleanup {
                 args.push("--cleanup".to_string());
             }
-            handover(ui::UI_BINARY, &args)
+            handover(ui::active_ui_binary(), &args)
         }
         Command::TextFile {
             path,
@@ -350,7 +350,7 @@ fn run() -> anyhow::Result<u8> {
             if cleanup {
                 args.push("--cleanup".to_string());
             }
-            handover(ui::UI_BINARY, &args)
+            handover(ui::active_ui_binary(), &args)
         }
     }
 }
@@ -388,7 +388,7 @@ fn capture(action: Action, output: &OutputFlags, internal: &[String]) -> anyhow:
 
     let mut args = vec![action.as_str().to_string()];
     args.extend(forwarded);
-    handover(ui::UI_BINARY, &args)
+    handover(ui::active_ui_binary(), &args)
 }
 
 fn service_fallback_notice(action: Action) -> (&'static str, &'static str) {

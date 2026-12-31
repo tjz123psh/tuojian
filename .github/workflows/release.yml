@@ -59,7 +59,7 @@ jobs:
       - name: Install runner build dependencies
         run: >-
           pacman -Syu --noconfirm --needed
-          git rust pkgconf gtk4 gtk4-layer-shell python python-gobject nodejs dbus cargo-audit github-cli xorg-server-xvfb xorg-xauth
+          git rust pkgconf gtk4 gtk4-layer-shell wayland libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-icd-loader python python-gobject nodejs dbus cargo-audit github-cli xorg-server-xvfb xorg-xauth
 
       - name: Check out the exact tag
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
@@ -111,7 +111,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui native_ocr_compact_layout_coalesces_edits_and_closes_without_workspace -- --ignored --test-threads=1
           xvfb-run -a -s "-screen 0 1280x800x24" cargo test --locked -p vellum-ui externally_opened_image_reports_a_real_window_not_a_started_process -- --test-threads=1
 
-      - name: Build all four binaries together
+      - name: Build all five binaries together
         run: cargo build --locked --release --workspace
 
       - name: Test release portal v1/v2 dispatch and shortcut service lifecycle on private D-Bus

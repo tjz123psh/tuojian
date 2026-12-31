@@ -10,11 +10,34 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-/// Full screenshot UI: selection overlay, annotation, long shot, pin windows.
+/// Legacy GTK4 screenshot UI (retained for unmigrated shortcuts/recovery and A/B fallback).
 pub const UI_BINARY: &str = "vellum-ui";
+
+/// New GPUI Xuan Paper screenshot UI (default for all migrated interactive flows).
+pub const GPUI_BINARY: &str = "vellum-gpui";
 
 /// Tray icon process.
 pub const TRAY_BINARY: &str = "vellum-tray";
+
+/// Selects the active frontend for migrated interactive commands.
+/// Defaults to `vellum-gpui` whenever installed alongside `vellum` or on `PATH`;
+/// set `VELLUM_UI_BACKEND=gtk` to fall back to legacy `vellum-ui`.
+pub fn active_ui_binary() -> &'static str {
+    select_ui_binary(
+        std::env::var("VELLUM_UI_BACKEND").ok().as_deref(),
+        locate(GPUI_BINARY).is_some(),
+    )
+}
+
+fn select_ui_binary(env_override: Option<&str>, has_gpui: bool) -> &'static str {
+    if env_override.is_some_and(|v| v.eq_ignore_ascii_case("gtk")) {
+        UI_BINARY
+    } else if has_gpui {
+        GPUI_BINARY
+    } else {
+        UI_BINARY
+    }
+}
 
 /// Look next to the running executable first so a build tree or a staged
 /// install directory stays self-consistent, and only then fall back to PATH.
@@ -121,5 +144,14 @@ mod tests {
         // Only the exact fresh test directory is removed, never user paths.
         assert_eq!(root.parent(), Some(temp.as_path()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn active_ui_defaults_to_gpui_when_present_and_respects_gtk_override() {
+        assert_eq!(select_ui_binary(None, true), GPUI_BINARY);
+        assert_eq!(select_ui_binary(None, false), UI_BINARY);
+        assert_eq!(select_ui_binary(Some("gtk"), true), UI_BINARY);
+        assert_eq!(select_ui_binary(Some("GTK"), true), UI_BINARY);
+        assert_eq!(select_ui_binary(Some("gpui"), true), GPUI_BINARY);
     }
 }
