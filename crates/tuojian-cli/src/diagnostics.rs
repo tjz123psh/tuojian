@@ -217,19 +217,29 @@ fn compositor_check() -> Check {
 }
 
 fn capture_backend_check() -> Check {
-    capture_backend_check_for(compositor::detect())
+    capture_backend_check_for(
+        compositor::detect(),
+        tuojian_core::platform::active_capture_backend().name(),
+    )
 }
 
-fn capture_backend_check_for(found: Compositor) -> Check {
-    if found == Compositor::Kde {
-        check(
+fn capture_backend_check_for(found: Compositor, backend: &str) -> Check {
+    if found == Compositor::Kde && backend != "kwin-screenshot2" {
+        return check(
             "grim",
             "屏幕捕获",
             Level::Warning,
-            "当前 GPUI 版暂未接入 KWin ScreenShot2（区域与长截图暂不可用，待后续接入并实测）",
-        )
+            format!(
+                "实际后端为 {backend}；当前 GPUI 版暂未接入 KWin ScreenShot2（KDE 下区域与长截图暂不可用，待后续接入并实测）"
+            ),
+        );
+    }
+    if backend == "grim" {
+        let mut result = required_binary("grim", "屏幕捕获", "grim");
+        result.detail = format!("后端 {backend} · {}", result.detail);
+        result
     } else {
-        required_binary("grim", "屏幕捕获", "grim")
+        check("grim", "屏幕捕获", Level::Ok, format!("后端 {backend}"))
     }
 }
 
@@ -943,8 +953,13 @@ mod tests {
 
     #[test]
     fn capture_backend_check_warns_honestly_on_kde() {
-        let result = capture_backend_check_for(Compositor::Kde);
+        let result = capture_backend_check_for(Compositor::Kde, "grim");
         assert_eq!(result.level, Level::Warning);
+        assert!(result.detail.contains("实际后端为 grim"));
         assert!(result.detail.contains("暂未接入 KWin ScreenShot2"));
+
+        let ok_custom = capture_backend_check_for(Compositor::Niri, "custom-backend");
+        assert_eq!(ok_custom.level, Level::Ok);
+        assert_eq!(ok_custom.detail, "后端 custom-backend");
     }
 }

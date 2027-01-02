@@ -4,9 +4,16 @@ All notable changes to tuojian (formerly vellum) are documented here. The Rust r
 
 ## [Unreleased]
 
+### Added
+- Hybrid monochrome Lucide icons (`icons.rs`) on the region toolbar, `展卷` preview bars, and workbench navigation, plus embedded sumi-e ink-bamboo watermark (`assets/ink-bamboo-mask.png`) and layered Xuan Paper depth styling.
+- Configurable `[record].filename_template` (`{kind}` / `{date}` / `{time}`) with live workbench preview, codec × container compatibility validation (`WebM` allows `VP9` / `AV1` only), record output-dir validation, and partial-file cleanup (`<64 KiB`) on abnormal encoder exit.
+- Workbench keyboard navigation (`Ctrl+1`–`5`, `Ctrl+S`) and inline unsaved-changes close confirmation (`放弃并关闭 / 继续编辑 / 保存并关闭`).
+- Tiled, viewport-culled rendering (`4096×2048` tiles with `160 px` overscan) in the `展卷` preview viewer so oversized long screenshots (`1080×30000` tested) stay within GPU texture limits while keeping full-resolution export.
+
 ### Changed
-- Report KDE capture honestly as `Warning` in `tuojian doctor` and update `README.md` / `docs/USAGE.md` to reflect that `0.4.x` GPUI has not yet re-integrated `KWin ScreenShot2` (historical KDE verification notes below apply to retired `0.3.x` GTK4 releases).
-- Update `docs/USAGE.md` to clarify the GPUI workbench does not currently include an in-app shortcuts page (`tuojian shortcuts enable/status` remains available).
+- Report the actual `platform::active_capture_backend().name()` in `tuojian doctor` (and warn honestly on KDE that `0.4.x` GPUI has not yet re-integrated `KWin ScreenShot2`).
+- Move `展卷` copy/save and long-shot save/copy off the UI thread with `busy` guards, enforce `VIEWER_LIMITS` before decoding files in `Rgb8::from_encoded`, anchor `Ctrl+scroll` zoom to the cursor in `展卷`, return `None` outside image bounds in `screen_to_image`, set explicit `window.set_window_title(...)` tokens on floating windows, and extend record filename collision suffixes to `9999` with microsecond/PID fallback.
+- Fail `tuojian record --cancel` with exit `2` when the daemon is unavailable instead of starting a new recording; remove dead GTK4 env vars (`TUOJIAN_RENDERER`, `TUOJIAN_TRACE`, `TUOJIAN_LONGSHOT_BACKEND`) and align `DESIGN.md`, `docs/USAGE.md`, and `README.md` with `0.4.x` GPUI.
 
 ## [0.4.0] - 2026-12-31
 

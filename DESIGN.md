@@ -46,11 +46,11 @@ tuojian-ui      精简伴生宿主（仅 portal_shortcuts / handoff，无 GTK �
 tuojian-tray    托盘，只依赖 core + ipc + ksni
 ```
 
-`tuojian-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`record` 移除悬浮控制笺以避免入镜，全屏模式在启动 GPUI 前直接进入无窗口阻塞循环，区域模式仅保留外置 4px 穿透边框（经 `overlay_dock` 共享）；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
+`tuojian-gpui` 在 Wayland 上优先直接使用 GPUI 内置 `zwlr_layer_shell_v1`（绕过 `gpui_component::Root` 的 `WindowBorder` 以避免 20px 阴影内缩与圆角），`region` 在不支持该协议的合成器自动回退全屏窗口；`longshot` 的 4 条外置边框（`KeyboardInteractivity::None` + 空 `input_region`）与控制笺（`OnDemand`）严格置于选区外侧；`record` 移除悬浮控制笺以避免入镜，全屏模式在启动 GPUI 前直接进入无窗口阻塞循环，区域模式仅保留外置 4px 穿透边框（经 `overlay_dock` 共享）；`pin` 绕过 `WindowBorder` 并通过单一 `window.resize` + `125Hz` 指数平滑动画缩放；`preview`（「展卷」）使用 `4096×2048` 分块纹理与视口外裁剪（`160 px` overscan）避免超大长图爆显存或超纹理上限，导出/复制/保存仍基于全分辨率原图并在后台线程执行；`panel` 支持 `Ctrl+1`–`5` / `Ctrl+S` 与未保存关闭确认条；所有带 `titlebar: None` 的浮窗显式调用 `window.set_window_title(...)` 写入唯一标题；UI 资源通过 `icons.rs` 内嵌单色 Lucide 图标子集，宣纸底纹经 `paper_texture.rs` 叠加程序化远山与正片叠底墨竹水印；单线程启动时若检测到 `nvidia` 独显 `suspended` 且用户未显式指定 `VK_*`，自动选择活跃集显 ICD（`radeon_icd.json` / `intel_icd.json`）。
 
-> 下文 §3 起保留 `0.3.x` GTK4/Cairo 实现期的技术笔记供历史追溯；涉及前端 UI 与 `tuojian-ui` 的当前实现以本节及 `crates/tuojian-gpui/` 为准；历史版本名为 `vellum`。
+> 下文 §3 起仅保留少量仍在沿用的算法与协议背景；标注「0.3.x 历史归档」的小节描述的是已退役的 GTK4/Cairo/CSS（旧名 `vellum`）实现，**不代表当前 `0.4.x` GPUI 前端**。
 
-## 3. 历史技术选型笔记（0.3.x）
+## 3. 技术选型笔记（含 0.3.x 历史归档）
 
 每项都记了备选与放弃理由，避免后人重新走一遍。
 
@@ -71,7 +71,7 @@ Python 版用 numpy + OpenCV。Rust 侧改为手写：
 - **等待可中断且有 deadline**：Wayland fd 与 stop eventfd 一起 `poll()`；取消立即唤醒，完成先给在途尾帧 250 ms、超时再唤醒。协议缺失、跨输出选区或运行时失败时只切换一次到 `grim`，而 grim 也改为 memfd 输出、2 秒 deadline、整进程组终止，不能再永久卡住 worker。连续失败会在面板显示“采集重连中”，恢复后显示“采集已恢复”。
 - 对 [`wl-longshot@5abd758`](https://github.com/SHORiN-KiWATA/wl-longshot/tree/5abd75820d8556ee3b53f0264e748078787693a9) 做过固定 revision 的只读研究：确认它同样使用持久 screencopy、取消 fd、按 output 放置 layer surface、四侧尝试后隐藏 preview，以及“拒绝帧不污染最后 accepted anchor”的行为。vellum 只采用这些通用行为层经验，并直接依据公开的 wlr-screencopy/layer-shell/xdg-output 协议独立设计 API、状态机、常量和 fixture；没有复制或翻译其 Rust/Bash、注释、测试、绘制代码或资产。该仓库附带 GPLv3 文本（§5/§6 对传播衍生作品和 Corresponding Source 有要求），本 MIT 仓库按保守边界不复用表达性实现；静态研究不等于运行期验收。
 
-### GTK 绑定版本必须整组锁定
+### [0.3.x 历史归档] GTK 绑定版本必须整组锁定
 
 `gtk4` 0.11.4、`gtk4-layer-shell` 0.8.0、`gdk4` 0.11.4、`glib` 0.22.8、`cairo-rs` 0.22.0、`pango` 0.22.8、`pangocairo` 0.22.8。
 
@@ -79,11 +79,11 @@ Python 版用 numpy + OpenCV。Rust 侧改为手写：
 
 `gtk4` 只开到 `v4_12` feature（本机是 GTK 4.22）：需要 `CssProvider::load_from_string`（4.12 起，`load_from_data` 已废弃），但不想把最低 GTK 要求抬得更高。
 
-### 文字渲染必须走 Pango
+### [0.3.x 历史归档] 文字渲染必须走 Pango
 
 cairo 的 toy font API 无法 shape CJK。工具栏、尺寸提示、标注文字全部经 `pangocairo`。这不是审美选择，用 toy API 会直接得到豆腐块。
 
-### 悬浮控制条：紧凑深色、统一线性图标
+### [0.3.x 历史归档] 悬浮控制条：紧凑深色、统一线性图标
 
 控制条不是 GTK CSS 组件，而是直接在 layer-shell 表面上用 Cairo 画的，所以阴影、渐变、描边全部得自己画——合成器不会给任何客户端装饰。
 
@@ -198,7 +198,9 @@ cairo 的 toy font API 无法 shape CJK。工具栏、尺寸提示、标注文�
 
 Wayland 下普通应用无法安全合成滚轮事件。这是事实陈述，不是待办项。
 
-## 5. UI 侧的硬约束
+## 5. [0.3.x 历史归档] GTK4 UI 侧硬约束
+
+> 本节记录已退役 `0.3.x` GTK4/Cairo/CSS 工作台与查看器的历史约束（当前 `0.4.x` GPUI 工作台、「展卷」分块预览及无控制笺录屏以 §1–§2 和 `crates/tuojian-gpui/` 为准）。
 
 ### 工作台与统一视觉
 
@@ -281,17 +283,17 @@ JSON over Unix socket，换行分帧，单条上限 64 KiB。命令 `ping`/`stat
 
 响应是**单一形状**：`ok` 表示守护进程理解了请求，`accepted` 表示真的启动/切换了动作。「理解但拒绝」是 `ok:true, accepted:false`，客户端借此区分 busy 与「守护进程不在」。
 
-`action` 是闭集枚举（`region`/`long`/`pin-last`），未知动作在反序列化阶段就被拒，早于任何进程 spawn。
+`action` 是闭集枚举（`region`/`long`/`record`/`pin-last`），未知动作在反序列化阶段就被拒，早于任何进程 spawn。
 
-**`long` 是开关式**：已有长截图在跑时不返回 busy，而是向活动进程发 `SIGUSR1` 让它完成，返回 `{accepted:true, toggled:true}`。这样用户不必把指针移回浮动面板——面板本来就得留在采样区外。`region`/`long` 互斥，`pin-last` 不互斥（它只是重钉剪贴板内容）。
+**`long` 与 `record` 是开关式**：已有长截图在跑时再收 `long` 会发 `SIGUSR1` 完成；已有录屏在跑时再收 `record` 会发 `SIGUSR1` 停止封装，收 `record --cancel` 会发 `SIGUSR2` 取消并清理临时文件，返回 `{accepted:true, toggled:true}`。`region` 内点击「长图」或「录屏」会经 `HandoffLong` / `HandoffRecord`（`TUOJIAN_CAPTURE_RELEASE_FD`）原地交接给同一子进程并更新 daemon 状态，使托盘菜单与信号同步。`region`/`long`/`record` 互斥，`pin-last` 不互斥。
 
-失败反馈按边界区分：daemon 无法启动但 direct UI 可用时不在抓图前弹可能入镜的通知，而由可见 panel 标题持续显示“仅面板完成”，主状态仍保留采集重试/恢复与 matcher 反馈；direct 模式若 panel 必须隐藏、map 失败或实际 allocation 不安全，会在采样前失败；niri live fixture 还断言该路径没有 worker、`sampling=false`。daemon 管理的 `Placement::Hidden` 是正常安全降级，只写固定枚举 trace，第二次快捷键仍可完成。full-screen background capture/overlay present、capture thread spawn 和 stitch result failure 各有独立 trace event 与用户文案，并且 critical 通知只在采样停止、surface 关闭后发出。`None + warnings` 是失败 exit 1，只有 `None + no warnings` 才是用户取消 exit 130。
+失败反馈按边界区分：daemon 无法启动但 direct UI 可用时不在抓图前弹可能入镜的通知，而由可见 panel 标题持续显示“仅面板完成”，主状态仍保留采集重试/恢复与 matcher 反馈；direct 模式若 panel 必须隐藏、map 失败或实际 allocation 不安全，会在采样前失败；daemon 管理的 `Placement::Hidden` 是正常安全降级，只写固定枚举 trace，第二次快捷键仍可完成。`record --cancel` 在 daemon 不可用时明确返回失败（exit 2），不会误启动新录制。`None + warnings` 是失败 exit 1，只有 `None + no warnings` 才是用户取消 exit 130。
 
-安全边界：`flock` 独占 `service.lock`；runtime dir 0700；socket 0600（socket 能启动进程，不许他人访问）；子进程 stdout/stderr 用两个 pipe 并行排空，再经 `Log::write` 进入 `service.log`（GUI 动作没有终端，否则 panic backtrace 不可见，同时不能绕过 512 KiB 轮转）；子进程设 `VELLUM_BYPASS_SERVICE=1`（否则它会把请求再打回守护进程形成无限循环）、`VELLUM_DAEMON_MANAGED=1`（UI 才能证明第二次快捷键有接收者），并 `setsid()`。
+安全边界：`flock` 独占 `service.lock`；runtime dir 0700；socket 0600（socket 能启动进程，不许他人访问）；子进程 stdout/stderr 用两个 pipe 并行排空，再经 `Log::write` 进入 `service.log`（GUI 动作没有终端，否则 panic backtrace 不可见，同时不能绕过 512 KiB 轮转）；子进程设 `TUOJIAN_BYPASS_SERVICE=1`（否则它会把请求再打回守护进程形成无限循环）、`TUOJIAN_DAEMON_MANAGED=1`（UI 才能证明第二次快捷键有接收者），并 `setsid()`。
 
 accept 循环用 `poll()` 阻塞等待而不是 sleep 轮询。**这曾是一个真实缺陷**：25 ms 的 sleep 让每次快捷键都固定多付 25 ms（`PERFORMANCE.md` §3）。`REAP_INTERVAL` 现在只是「多晚注意到子进程已结束」的上限，不是请求延迟。
 
-## 7. 与 Python 版的行为差异
+## 7. [0.3.x 历史归档] 与 Python 版的行为差异
 
 `ARCHITECTURE.md` §8.4 要求逐条说明。除算法层面的逐位等价（`PERFORMANCE.md` §5）之外，有意的差异如下。
 
