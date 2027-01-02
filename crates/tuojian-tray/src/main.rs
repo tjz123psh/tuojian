@@ -57,6 +57,7 @@ struct Tray {
     status: Response,
     prefs: Preferences,
     has_last_region: bool,
+    record_paused: bool,
     tx: Sender<Message>,
 }
 
@@ -67,6 +68,7 @@ impl Tray {
             status: Response::stopped(),
             prefs: prefs::load(),
             has_last_region: tuojian_core::prefs::load_last_region().is_some(),
+            record_paused: tuojian_core::record::active_record_paused().unwrap_or(false),
             tx,
         }
     }
@@ -79,6 +81,10 @@ impl Tray {
             return (ICON_WARNING, format!("tuojian {} · 服务异常", self.version));
         }
         match self.active_action() {
+            Some(Action::Record) if self.record_paused => (
+                ICON_RECORDING,
+                format!("tuojian {} · 正在录屏（已暂停）", self.version),
+            ),
             Some(action) => (
                 ICON_RECORDING,
                 format!("tuojian {} · 正在{}", self.version, action.display_name()),
@@ -130,6 +136,7 @@ impl Tray {
     fn refresh_preferences(&mut self) {
         self.prefs = prefs::load();
         self.has_last_region = tuojian_core::prefs::load_last_region().is_some();
+        self.record_paused = tuojian_core::record::active_record_paused().unwrap_or(false);
     }
 
     fn refresh(&mut self, status: Response) {
@@ -348,6 +355,43 @@ impl ksni::Tray for Tray {
         // 录屏分组：录屏中直接与两个录屏入口原地切换，不跳到菜单顶部。
         items.push(MenuItem::Separator);
         if recording {
+            items.push(
+                StandardItem {
+                    label: if self.record_paused {
+                        "继续录屏"
+                    } else {
+                        "暂停录屏"
+                    }
+                    .into(),
+                    icon_name: if self.record_paused {
+                        "media-playback-start-symbolic"
+                    } else {
+                        "media-playback-pause-symbolic"
+                    }
+                    .into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let tx = tray.tx.clone();
+                        std::thread::spawn(move || {
+                            match tuojian_core::record::toggle_pause_active() {
+                                Ok(paused) => {
+                                    let msg = if paused {
+                                        "已暂停录屏"
+                                    } else {
+                                        "已继续录屏"
+                                    };
+                                    tuojian_core::io::notify("拓笺 录屏", msg, "low");
+                                }
+                                Err(err) => {
+                                    tuojian_core::io::notify("拓笺 录屏", &err, "normal");
+                                }
+                            }
+                            let _ = tx.send(Message::Refresh);
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
             items.push(
                 StandardItem {
                     label: "停止录屏".into(),
@@ -701,6 +745,7 @@ mod tests {
             status: Response::stopped(),
             prefs: Preferences::default(),
             has_last_region: false,
+            record_paused: false,
             tx,
         }
     }
@@ -1010,6 +1055,7 @@ mod tests {
                 "长截图",
                 "钉住剪贴板",
                 "取色",
+                "暂停录屏",
                 "停止录屏",
                 "取消录屏",
                 "打开工作台",

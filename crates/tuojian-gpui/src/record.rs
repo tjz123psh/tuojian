@@ -38,21 +38,67 @@ fn finish_session(session: RecordSession) {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
             eprintln!("[tuojian-gpui] 录屏已保存：{}", path.display());
-            io::notify(
-                "拓笺 录屏已保存",
-                &format!(
-                    "{name} · {} · {}",
-                    format_elapsed(elapsed_secs),
-                    format_bytes(size_bytes)
-                ),
-                "normal",
-            );
+            notify_saved_with_actions(path, name, elapsed_secs, size_bytes);
         }
         Err(err) => {
             crate::runtime::set_exit_cancelled();
             io::notify("拓笺 录屏失败", &err, "normal");
         }
     }
+}
+
+fn notify_saved_with_actions(
+    path: std::path::PathBuf,
+    name: String,
+    elapsed_secs: u64,
+    size_bytes: u64,
+) {
+    let body = format!(
+        "{name} · {} · {}",
+        format_elapsed(elapsed_secs),
+        format_bytes(size_bytes)
+    );
+    let Some(notify_bin) = tuojian_core::proc::which("notify-send") else {
+        io::notify("拓笺 录屏已保存", &body, "normal");
+        return;
+    };
+    thread::spawn(move || {
+        let output = std::process::Command::new(notify_bin)
+            .arg("--app-name=Tuojian")
+            .arg("--urgency=normal")
+            .arg("-A")
+            .arg("open=打开文件")
+            .arg("-A")
+            .arg("dir=打开目录")
+            .arg("拓笺 录屏已保存")
+            .arg(&body)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let Ok(out) = output else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let target = match chosen.as_str() {
+            "open" => Some(path.as_path()),
+            "dir" => path.parent(),
+            _ => None,
+        };
+        if let Some(target) = target
+            && let Some(opener) = tuojian_core::proc::which("xdg-open")
+            && let Ok(child) = std::process::Command::new(opener)
+                .arg(target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        {
+            tuojian_core::proc::reap_in_background(child);
+        }
+    });
 }
 
 fn prepare_record(

@@ -86,6 +86,9 @@ enum Command {
         /// 取消当前正在进行的录屏并丢弃临时文件
         #[arg(long)]
         cancel: bool,
+        /// 暂停或继续当前正在进行的录屏
+        #[arg(long)]
+        pause: bool,
     },
     /// 把剪贴板里的图片钉到屏幕上
     PinLast,
@@ -347,7 +350,27 @@ fn run() -> anyhow::Result<u8> {
             audio,
             immediate,
             cancel,
+            pause,
         } => {
+            if pause {
+                return match tuojian_core::record::toggle_pause_active() {
+                    Ok(paused) => {
+                        let msg = if paused {
+                            "已暂停录屏"
+                        } else {
+                            "已继续录屏"
+                        };
+                        println!("{msg}");
+                        tuojian_core::io::notify("拓笺 录屏", msg, "low");
+                        Ok(0)
+                    }
+                    Err(err) => {
+                        eprintln!("[tuojian] {err}");
+                        tuojian_core::io::notify("拓笺 录屏", &err, "normal");
+                        Ok(2)
+                    }
+                };
+            }
             let mut internal = Vec::new();
             if cancel {
                 internal.push("--cancel".to_string());
@@ -487,7 +510,14 @@ fn status(json: bool) -> anyhow::Result<u8> {
     let response = client::status();
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&response)?);
+        let mut value = serde_json::to_value(&response)?;
+        if response.action.as_deref() == Some("record")
+            && let Some(paused) = tuojian_core::record::active_record_paused()
+            && let Some(obj) = value.as_object_mut()
+        {
+            obj.insert("record_paused".into(), paused.into());
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(if response.is_running() {
             0
         } else {
@@ -508,6 +538,10 @@ fn status(json: bool) -> anyhow::Result<u8> {
         Some(State::Busy) => match response.action.as_deref() {
             Some("region") => "正在区域截图",
             Some("long") => "正在长截图",
+            Some("record") if tuojian_core::record::active_record_paused() == Some(true) => {
+                "正在录屏（已暂停）"
+            }
+            Some("record") => "正在录屏",
             _ => "忙",
         },
         _ => "空闲",

@@ -22,6 +22,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -143,6 +144,9 @@ struct PanelView {
     rec_quality_idx: usize,
     rec_container_idx: usize,
     rec_audio_idx: usize,
+    rec_audio_output_device: String,
+    rec_audio_input_device: String,
+    rec_audio_devices: Vec<record::AudioDevice>,
     rec_cursor: bool,
 
     // 状态与接口探测
@@ -304,6 +308,9 @@ impl PanelView {
             rec_quality_idx,
             rec_container_idx,
             rec_audio_idx,
+            rec_audio_output_device: base_cfg.record.audio_output_device.clone(),
+            rec_audio_input_device: base_cfg.record.audio_input_device.clone(),
+            rec_audio_devices: Vec::new(),
             rec_cursor: base_cfg.record.cursor,
             key_visible: false,
             base_cfg,
@@ -401,6 +408,8 @@ impl PanelView {
         validate_codec_container(&cfg.record.codec, &cfg.record.container)?;
         cfg.record.audio =
             RECORD_AUDIO_MODES[self.rec_audio_idx.min(RECORD_AUDIO_MODES.len() - 1)].into();
+        cfg.record.audio_output_device = self.rec_audio_output_device.clone();
+        cfg.record.audio_input_device = self.rec_audio_input_device.clone();
         cfg.record.cursor = self.rec_cursor;
         Ok(cfg)
     }
@@ -494,6 +503,8 @@ impl PanelView {
         self.rec_quality_idx = index_in(RECORD_QUALITIES, &cfg.record.quality, 2);
         self.rec_container_idx = index_in(RECORD_CONTAINERS, &cfg.record.container, 0);
         self.rec_audio_idx = index_in(RECORD_AUDIO_MODES, &cfg.record.audio, 1);
+        self.rec_audio_output_device = cfg.record.audio_output_device.clone();
+        self.rec_audio_input_device = cfg.record.audio_input_device.clone();
         self.rec_cursor = cfg.record.cursor;
 
         self.output_dir
@@ -1377,7 +1388,7 @@ impl PanelView {
                     .child(ink_hairline())
                     .child(ruled_row(
                         "默认音轨",
-                        "默认开启系统声音；开始后在托盘停止/取消，或再按快捷键停止。",
+                        "默认开启系统声音；开始后在托盘暂停/停止/取消，或再按快捷键停止。",
                         ruled_tabs(
                             "rec-audio",
                             &["静音", "系统音", "麦克风", "双音轨"],
@@ -1389,6 +1400,121 @@ impl PanelView {
                             }),
                         ),
                     ))
+                    .when(self.rec_audio_idx != 0, |card| {
+                        let out_label = if self.rec_audio_output_device.is_empty() {
+                            "输出：默认".to_string()
+                        } else {
+                            let label = self
+                                .rec_audio_devices
+                                .iter()
+                                .find(|d| d.id == self.rec_audio_output_device)
+                                .map(|d| d.label.as_str())
+                                .unwrap_or(&self.rec_audio_output_device);
+                            format!("输出：{label}")
+                        };
+                        let in_label = if self.rec_audio_input_device.is_empty() {
+                            "输入：默认".to_string()
+                        } else {
+                            let label = self
+                                .rec_audio_devices
+                                .iter()
+                                .find(|d| d.id == self.rec_audio_input_device)
+                                .map(|d| d.label.as_str())
+                                .unwrap_or(&self.rec_audio_input_device);
+                            format!("输入：{label}")
+                        };
+                        card.child(ink_hairline()).child(ruled_row(
+                            "音轨设备",
+                            "点击按钮在已探测设备间切换（留空使用系统默认）。",
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(matches!(self.rec_audio_idx, 1 | 3), |r| {
+                                    r.child(carved_button(
+                                        "rec-dev-out",
+                                        out_label,
+                                        SlipButtonKind::PaperSecondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            let choices: Vec<String> =
+                                                std::iter::once(String::new())
+                                                    .chain(
+                                                        this.rec_audio_devices
+                                                            .iter()
+                                                            .filter(|d| {
+                                                                (d.id.contains("output")
+                                                                    || d.id.contains("monitor"))
+                                                                    && d.id != "default_output"
+                                                            })
+                                                            .map(|d| d.id.clone()),
+                                                    )
+                                                    .collect();
+                                            let cur = choices
+                                                .iter()
+                                                .position(|id| id == &this.rec_audio_output_device)
+                                                .unwrap_or(0);
+                                            this.rec_audio_output_device =
+                                                choices[(cur + 1) % choices.len()].clone();
+                                            this.dirty = true;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .when(matches!(self.rec_audio_idx, 2 | 3), |r| {
+                                    r.child(carved_button(
+                                        "rec-dev-in",
+                                        in_label,
+                                        SlipButtonKind::PaperSecondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            let choices: Vec<String> =
+                                                std::iter::once(String::new())
+                                                    .chain(
+                                                        this.rec_audio_devices
+                                                            .iter()
+                                                            .filter(|d| {
+                                                                d.id.contains("input")
+                                                                    && !d.id.contains("monitor")
+                                                                    && d.id != "default_input"
+                                                            })
+                                                            .map(|d| d.id.clone()),
+                                                    )
+                                                    .collect();
+                                            let cur = choices
+                                                .iter()
+                                                .position(|id| id == &this.rec_audio_input_device)
+                                                .unwrap_or(0);
+                                            this.rec_audio_input_device =
+                                                choices[(cur + 1) % choices.len()].clone();
+                                            this.dirty = true;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .child(carved_button(
+                                    "rec-dev-refresh",
+                                    "刷新",
+                                    SlipButtonKind::GhostInk,
+                                    cx.listener(|_, _, _, cx| {
+                                        let task = cx
+                                            .background_executor()
+                                            .spawn(async move { record::list_audio_devices() });
+                                        cx.spawn(async move |this, cx| {
+                                            let devices = task.await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                let count = devices.len();
+                                                this.rec_audio_devices = devices;
+                                                this.status = Some(StatusTone::Info(
+                                                    format!("已探测 {count} 个音频设备").into(),
+                                                ));
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }),
+                                )),
+                        ))
+                    })
                     .child(ink_hairline())
                     .child(ruled_row(
                         "视频编码",

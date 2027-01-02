@@ -89,6 +89,16 @@ pub fn last_region_path() -> PathBuf {
     state_dir().join("last-region.json")
 }
 
+/// Active screen-recording IPC state (socket path + pause flag).
+pub fn record_state_path() -> PathBuf {
+    runtime_dir().join("record-state.json")
+}
+
+/// Per-session `gpu-screen-recorder -ipc` Unix socket path.
+pub fn record_ipc_socket_path(pid: u32) -> PathBuf {
+    runtime_dir().join(format!("gsr-{pid}.sock"))
+}
+
 /// Screenshot output directory, matching niri's default.
 pub fn default_screenshot_dir() -> PathBuf {
     home().join("Pictures/Screenshots")

@@ -87,6 +87,20 @@ pub fn validate_codec_container(codec: &str, container: &str) -> Result<(), Stri
     }
 }
 
+/// Validate an optional audio device id passed to `gpu-screen-recorder -a`.
+/// Empty means `default_output` / `default_input`; forbids `|` (stream separator)
+/// and control characters.
+pub fn validate_audio_device_id(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 256 || trimmed.contains('|') || trimmed.chars().any(|c| c.is_control()) {
+        return Err("音频设备 ID 格式无效（不能含 | 或控制字符）".into());
+    }
+    Ok(())
+}
+
 /// Validate `[record].output_dir`: empty means `~/Videos/录屏`; otherwise must be
 /// an absolute path or start with `~/`, without NUL/control characters.
 pub fn validate_record_output_dir(raw: &str) -> Result<(), String> {
@@ -376,6 +390,10 @@ pub struct RecordConfig {
     pub container: String,
     /// `off` | `system` | `mic` | `both`. Default: `system` (enabled).
     pub audio: String,
+    /// Optional explicit output device id from `gpu-screen-recorder --list-audio-devices`.
+    pub audio_output_device: String,
+    /// Optional explicit input device id from `gpu-screen-recorder --list-audio-devices`.
+    pub audio_input_device: String,
     pub cursor: bool,
 }
 
@@ -389,6 +407,8 @@ impl Default for RecordConfig {
             quality: "very_high".into(),
             container: "mp4".into(),
             audio: RECORD_AUDIO_SYSTEM.into(),
+            audio_output_device: String::new(),
+            audio_input_device: String::new(),
             cursor: true,
         }
     }
@@ -484,6 +504,8 @@ struct RawRecord {
     quality: Option<toml::Value>,
     container: Option<toml::Value>,
     audio: Option<toml::Value>,
+    audio_output_device: Option<toml::Value>,
+    audio_input_device: Option<toml::Value>,
     cursor: Option<toml::Value>,
 }
 
@@ -730,6 +752,18 @@ impl Config {
         if let Some(v) = one_of(&raw.record.audio, RECORD_AUDIO_MODES) {
             cfg.record.audio = v;
         }
+        if let Some(v) = string_value(&raw.record.audio_output_device) {
+            let trimmed = v.trim();
+            if validate_audio_device_id(trimmed).is_ok() {
+                cfg.record.audio_output_device = trimmed.to_string();
+            }
+        }
+        if let Some(v) = string_value(&raw.record.audio_input_device) {
+            let trimmed = v.trim();
+            if validate_audio_device_id(trimmed).is_ok() {
+                cfg.record.audio_input_device = trimmed.to_string();
+            }
+        }
         if let Some(v) = boolean(&raw.record.cursor) {
             cfg.record.cursor = v;
         }
@@ -799,6 +833,9 @@ quality = {rec_quality}
 container = {rec_container}
 # off | system | mic | both（默认开启系统声音）
 audio = {rec_audio}
+# 留空则使用 default_output / default_input；可用 gpu-screen-recorder --list-audio-devices 查看
+audio_output_device = {rec_audio_output}
+audio_input_device = {rec_audio_input}
 cursor = {rec_cursor}
 ",
             base_url = toml_string(&self.api.base_url),
@@ -826,6 +863,8 @@ cursor = {rec_cursor}
             rec_quality = toml_string(&self.record.quality),
             rec_container = toml_string(&self.record.container),
             rec_audio = toml_string(&self.record.audio),
+            rec_audio_output = toml_string(&self.record.audio_output_device),
+            rec_audio_input = toml_string(&self.record.audio_input_device),
             rec_cursor = self.record.cursor,
         )
     }

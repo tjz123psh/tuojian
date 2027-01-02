@@ -4,7 +4,8 @@
 //! absent or exits during startup, an actionable error is returned directly.
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use crate::config::{
     DEFAULT_RECORD_FILENAME_TEMPLATE, RECORD_AUDIO_BOTH, RECORD_AUDIO_MIC, RECORD_AUDIO_OFF,
-    RECORD_AUDIO_SYSTEM, RecordConfig, validate_codec_container,
+    RECORD_AUDIO_SYSTEM, RecordConfig, validate_audio_device_id, validate_codec_container,
 };
 use crate::geom::Rect;
-use crate::{prefs, proc};
+use crate::{io, paths, prefs, proc};
 
 const BINARY: &str = "gpu-screen-recorder";
 const STDERR_CAP: usize = 8 * 1024;
@@ -85,14 +86,165 @@ impl AudioMode {
         }
     }
 
-    fn gsr_arg(self) -> Option<&'static str> {
-        match self {
+    fn gsr_arg_with_devices(
+        self,
+        output_dev: &str,
+        input_dev: &str,
+    ) -> Result<Option<String>, String> {
+        let out_trim = output_dev.trim();
+        let in_trim = input_dev.trim();
+        validate_audio_device_id(out_trim)?;
+        validate_audio_device_id(in_trim)?;
+        let out_id = if out_trim.is_empty() {
+            "default_output"
+        } else {
+            out_trim
+        };
+        let in_id = if in_trim.is_empty() {
+            "default_input"
+        } else {
+            in_trim
+        };
+        Ok(match self {
             Self::Off => None,
-            Self::System => Some("default_output"),
-            Self::Mic => Some("default_input"),
-            Self::Both => Some("default_output|default_input"),
-        }
+            Self::System => Some(out_id.to_string()),
+            Self::Mic => Some(in_id.to_string()),
+            Self::Both => Some(format!("{out_id}|{in_id}")),
+        })
     }
+}
+
+/// Audio device entry reported by `gpu-screen-recorder --list-audio-devices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: String,
+    pub label: String,
+}
+
+/// Parse lines of `id|Human label` from `gpu-screen-recorder --list-audio-devices`.
+pub fn parse_audio_devices(stdout: &str) -> Vec<AudioDevice> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (id, label) = trimmed.split_once('|')?;
+            let id = id.trim();
+            let label = label.trim();
+            if id.is_empty() || id.contains('|') {
+                return None;
+            }
+            Some(AudioDevice {
+                id: id.to_string(),
+                label: if label.is_empty() {
+                    id.to_string()
+                } else {
+                    label.to_string()
+                },
+            })
+        })
+        .collect()
+}
+
+/// List available audio devices through `gpu-screen-recorder --list-audio-devices`.
+pub fn list_audio_devices() -> Vec<AudioDevice> {
+    let Some(bin) = proc::which(BINARY) else {
+        return Vec::new();
+    };
+    let Some(out) = proc::run(&bin, &["--list-audio-devices"], Duration::from_secs(3)) else {
+        return Vec::new();
+    };
+    if !out.success {
+        return Vec::new();
+    }
+    parse_audio_devices(&out.stdout)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RecordStateFile {
+    pid: u32,
+    ipc_socket: PathBuf,
+    paused: bool,
+}
+
+fn read_record_state(path: &Path) -> Option<RecordStateFile> {
+    let text = fs::read_to_string(path).ok()?;
+    let state: RecordStateFile = serde_json::from_str(&text).ok()?;
+    state.ipc_socket.exists().then_some(state)
+}
+
+fn write_record_state(path: &Path, state: &RecordStateFile) -> std::io::Result<()> {
+    let text = serde_json::to_string(state).map_err(std::io::Error::other)?;
+    io::write_private_file_atomic(path, format!("{text}\n").as_bytes())
+}
+
+fn remove_owned_record_state(pid: u32) {
+    let path = paths::record_state_path();
+    if let Ok(text) = fs::read_to_string(&path)
+        && let Ok(state) = serde_json::from_str::<RecordStateFile>(&text)
+        && state.pid == pid
+    {
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&state.ipc_socket);
+    }
+}
+
+/// Return whether an active recording is currently paused (`None` when no IPC session is live).
+pub fn active_record_paused() -> Option<bool> {
+    read_record_state(&paths::record_state_path()).map(|s| s.paused)
+}
+
+fn send_set_paused(socket_path: &Path, paused: bool) -> Result<(), String> {
+    let mut stream =
+        UnixStream::connect(socket_path).map_err(|err| format!("无法连接录屏控制通道：{err}"))?;
+    let timeout = Some(Duration::from_millis(1500));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    let req = serde_json::json!({
+        "id": 1,
+        "name": "set-paused",
+        "data": paused,
+    });
+    stream
+        .write_all(format!("{req}\n").as_bytes())
+        .map_err(|err| format!("发送暂停指令失败：{err}"))?;
+    let _ = stream.flush();
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    let n = reader
+        .read_line(&mut line)
+        .map_err(|err| format!("读取录屏控制响应失败：{err}"))?;
+    if n == 0 {
+        return Err("录屏控制通道未返回响应".into());
+    }
+    let reply: serde_json::Value =
+        serde_json::from_str(line.trim()).map_err(|err| format!("录屏控制响应无效：{err}"))?;
+    if reply.get("result").and_then(serde_json::Value::as_str) == Some("error") {
+        let msg = reply
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("编码器拒绝操作");
+        return Err(msg.to_string());
+    }
+    Ok(())
+}
+
+/// Toggle pause/resume for the active recording via `gpu-screen-recorder -ipc`.
+/// Returns `Ok(true)` if now paused, `Ok(false)` if resumed.
+pub fn toggle_pause_active() -> Result<bool, String> {
+    toggle_pause_at(&paths::record_state_path())
+}
+
+fn toggle_pause_at(state_path: &Path) -> Result<bool, String> {
+    let mut state = read_record_state(state_path)
+        .ok_or_else(|| "当前没有支持暂停/继续的运行中录屏".to_string())?;
+    let next_paused = !state.paused;
+    send_set_paused(&state.ipc_socket, next_paused)?;
+    state.paused = next_paused;
+    let _ = write_record_state(state_path, &state);
+    Ok(next_paused)
 }
 
 /// Normalize a logical region rectangle so width and height are even and >= 2
@@ -205,9 +357,11 @@ pub fn build_gsr_args(
         }
     }
 
-    if let Some(audio_arg) = audio.gsr_arg() {
+    if let Some(audio_arg) =
+        audio.gsr_arg_with_devices(&cfg.audio_output_device, &cfg.audio_input_device)?
+    {
         args.push("-a".into());
-        args.push(audio_arg.into());
+        args.push(audio_arg);
     }
 
     args.push("-o".into());
@@ -222,6 +376,8 @@ pub fn available() -> bool {
 pub struct RecordSession {
     child: Child,
     output_path: PathBuf,
+    ipc_socket: PathBuf,
+    owner_pid: u32,
     started_at: Instant,
     stderr_tail: Arc<Mutex<String>>,
     exited: bool,
@@ -239,7 +395,15 @@ impl RecordSession {
         fs::create_dir_all(&dir)
             .map_err(|err| format!("无法创建录屏目录 {}：{err}", dir.display()))?;
         let output_path = next_output_path(&dir, target, &cfg.container, &cfg.filename_template);
-        let args = build_gsr_args(cfg, target, audio, &output_path)?;
+        let owner_pid = std::process::id();
+        let ipc_socket = paths::record_ipc_socket_path(owner_pid);
+        if let Some(parent) = ipc_socket.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(&ipc_socket);
+        let mut args = build_gsr_args(cfg, target, audio, &output_path)?;
+        args.push("-ipc".into());
+        args.push(ipc_socket.to_string_lossy().into_owned());
 
         let mut child = Command::new(bin)
             .args(&args)
@@ -281,6 +445,7 @@ impl RecordSession {
             if let Ok(Some(status)) = child.try_wait() {
                 let msg = sanitize_stderr(&stderr_tail);
                 remove_partial_file(&output_path);
+                let _ = fs::remove_file(&ipc_socket);
                 let detail = if msg.is_empty() {
                     format!("退出状态 {status}")
                 } else {
@@ -291,9 +456,20 @@ impl RecordSession {
             thread::sleep(Duration::from_millis(25));
         }
 
+        let _ = write_record_state(
+            &paths::record_state_path(),
+            &RecordStateFile {
+                pid: owner_pid,
+                ipc_socket: ipc_socket.clone(),
+                paused: false,
+            },
+        );
+
         Ok(Self {
             child,
             output_path,
+            ipc_socket,
+            owner_pid,
             started_at: Instant::now(),
             stderr_tail,
             exited: false,
@@ -322,6 +498,8 @@ impl RecordSession {
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.exited = true;
+                remove_owned_record_state(self.owner_pid);
+                let _ = fs::remove_file(&self.ipc_socket);
                 let msg = sanitize_stderr(&self.stderr_tail);
                 let tail_note = cleanup_abnormal_exit_file(&self.output_path);
                 let base = if msg.is_empty() {
@@ -353,6 +531,8 @@ impl RecordSession {
             }
             self.exited = true;
         }
+        remove_owned_record_state(self.owner_pid);
+        let _ = fs::remove_file(&self.ipc_socket);
         if self.output_path.is_file() && self.file_size() > 0 {
             Ok(self.output_path.clone())
         } else {
@@ -377,6 +557,8 @@ impl RecordSession {
             }
             self.exited = true;
         }
+        remove_owned_record_state(self.owner_pid);
+        let _ = fs::remove_file(&self.ipc_socket);
         remove_partial_file(&self.output_path);
     }
 }
@@ -393,6 +575,8 @@ impl Drop for RecordSession {
             }
             self.exited = true;
         }
+        remove_owned_record_state(self.owner_pid);
+        let _ = fs::remove_file(&self.ipc_socket);
     }
 }
 
@@ -602,5 +786,87 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn audio_device_parsing_and_custom_args() {
+        let sample = "\
+default_output|Default output
+alsa_input.usb|USB Mic
+bad|extra|pipe
+|empty_id
+";
+        let devices = parse_audio_devices(sample);
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].id, "default_output");
+        assert_eq!(devices[1].label, "USB Mic");
+
+        let cfg = RecordConfig {
+            audio_output_device: "sink.custom".into(),
+            audio_input_device: "src.custom".into(),
+            ..RecordConfig::default()
+        };
+        let args = build_gsr_args(
+            &cfg,
+            RecordTarget::Fullscreen,
+            AudioMode::Both,
+            Path::new("/tmp/a.mp4"),
+        )
+        .unwrap();
+        let a_idx = args.iter().position(|s| s == "-a").unwrap();
+        assert_eq!(args[a_idx + 1], "sink.custom|src.custom");
+
+        let injected = RecordConfig {
+            audio_output_device: "a|b".into(),
+            ..RecordConfig::default()
+        };
+        assert!(
+            build_gsr_args(
+                &injected,
+                RecordTarget::Fullscreen,
+                AudioMode::System,
+                Path::new("/tmp/a.mp4")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn toggle_pause_ipc_round_trips_over_unix_socket() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("tuojian-rec-ipc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("mock-gsr.sock");
+        let state_path = dir.join("record-state.json");
+
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let server = thread::spawn(move || {
+            for expected in [true, false] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&conn).read_line(&mut line).unwrap();
+                let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(msg["name"], "set-paused");
+                assert_eq!(msg["data"], expected);
+                writeln!(conn, r#"{{"id":1,"result":"ok"}}"#).unwrap();
+            }
+        });
+
+        write_record_state(
+            &state_path,
+            &RecordStateFile {
+                pid: std::process::id(),
+                ipc_socket: sock_path,
+                paused: false,
+            },
+        )
+        .unwrap();
+        assert!(toggle_pause_at(&state_path).unwrap());
+        assert!(read_record_state(&state_path).unwrap().paused);
+        assert!(!toggle_pause_at(&state_path).unwrap());
+        assert!(!read_record_state(&state_path).unwrap().paused);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
