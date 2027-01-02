@@ -2,9 +2,43 @@
 
 use crate::theme::WINDOW_CORNER_RADIUS;
 use gpui_kit::RenderImage;
-use image::{Frame, RgbaImage};
-use std::sync::Arc;
+use image::{Frame, GrayImage, ImageFormat, RgbaImage};
+use std::sync::{Arc, OnceLock};
 use tuojian_core::Rgb8;
+
+const BAMBOO_MASK_PNG: &[u8] = include_bytes!("../assets/ink-bamboo-mask.png");
+const BAMBOO_INK_STRENGTH: f32 = 0.28;
+
+fn bamboo_mask() -> Option<&'static GrayImage> {
+    static MASK: OnceLock<Option<GrayImage>> = OnceLock::new();
+    MASK.get_or_init(|| {
+        image::load_from_memory_with_format(BAMBOO_MASK_PNG, ImageFormat::Png)
+            .ok()
+            .map(|img| img.to_luma8())
+    })
+    .as_ref()
+}
+
+fn sample_mask_bilinear(mask: &GrayImage, sx: f32, sy: f32) -> f32 {
+    let mw = mask.width();
+    let mh = mask.height();
+    if sx < 0.0 || sy < 0.0 || sx >= mw as f32 || sy >= mh as f32 {
+        return 0.0;
+    }
+    let x0 = sx.floor() as u32;
+    let y0 = sy.floor() as u32;
+    let x1 = (x0 + 1).min(mw - 1);
+    let y1 = (y0 + 1).min(mh - 1);
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let v00 = mask.get_pixel(x0, y0)[0] as f32;
+    let v10 = mask.get_pixel(x1, y0)[0] as f32;
+    let v01 = mask.get_pixel(x0, y1)[0] as f32;
+    let v11 = mask.get_pixel(x1, y1)[0] as f32;
+    let top = v00 + (v10 - v00) * fx;
+    let bot = v01 + (v11 - v01) * fx;
+    (top + (bot - top) * fy) / 255.0
+}
 
 struct Rng(u64);
 
@@ -32,60 +66,116 @@ pub fn build_paper_texture(width: u32, height: u32) -> Arc<RenderImage> {
     let stride = w * 4;
     let mut rng = Rng(0x5645_4C4C_554D_1823);
 
-    let base_r = 244.0f32;
-    let base_g = 238.0f32;
-    let base_b = 226.0f32;
+    let base_r = 241.0f32;
+    let base_g = 233.0f32;
+    let base_b = 217.0f32;
 
     let cx = (w as f32 * 0.5).max(1.0);
     let cy = (h as f32 * 0.5).max(1.0);
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
     for y in 0..h {
         let yf = y as f32;
-        let chain_line = if y % 22 == 0 {
-            -3.0
-        } else if y % 22 == 1 {
-            1.0
+        let yn = yf / hf;
+        let chain_line = if y % 20 == 0 {
+            -5.2
+        } else if y % 20 == 1 {
+            2.0
         } else {
             0.0
         };
-        let wire_ripple = (yf * 0.85).sin() * 1.1;
+        let wire_ripple = (yf * 0.92).sin() * 1.45;
         let dy = (yf - cy) / cy;
         let row = &mut buf[y * stride..(y + 1) * stride];
 
         for x in 0..w {
             let xf = x as f32;
+            let xn = xf / wf;
             let dx = (xf - cx) / cx;
 
-            let cloud = (xf * 0.0065 + yf * 0.0031).sin() * 1.8
-                + (xf * 0.011 - yf * 0.008).cos() * 1.3
-                + (xf * 0.023 + yf * 0.019).sin() * 0.7;
-            let vertical_rib = if x % 68 == 0 { -2.2 } else { 0.0 };
-            let edge_dist = (dx * dx * 0.7 + dy * dy * 0.9).clamp(0.0, 1.4);
-            let vignette = -edge_dist * 6.5;
-            let grain = (rng.next_f32() - 0.5) * 4.4;
+            let cloud = (xf * 0.0058 + yf * 0.0029).sin() * 3.1
+                + (xf * 0.0115 - yf * 0.0078).cos() * 2.1
+                + (xf * 0.024 + yf * 0.019).sin() * 1.1;
+            let vertical_rib = if x % 64 == 0 { -3.4 } else { 0.0 };
+            let edge_dist = (dx * dx * 0.72 + dy * dy * 0.92).clamp(0.0, 1.5);
+            let vignette = -edge_dist * 11.5;
+            let grain = (rng.next_f32() - 0.5) * 6.2;
 
             let delta = cloud + chain_line + wire_ripple + vertical_rib + vignette + grain;
-            let r = (base_r + delta).clamp(0.0, 255.0) as u8;
-            let g = (base_g + delta * 0.96 - edge_dist * 1.2).clamp(0.0, 255.0) as u8;
-            let b = (base_b + delta * 0.88 - edge_dist * 2.6).clamp(0.0, 255.0) as u8;
+            let mut r = (base_r + delta).clamp(0.0, 255.0);
+            let mut g = (base_g + delta * 0.95 - edge_dist * 2.0).clamp(0.0, 255.0);
+            let mut b = (base_b + delta * 0.86 - edge_dist * 4.4).clamp(0.0, 255.0);
+
+            // 极淡远山淡墨水印（右下至底部舒展，带晨雾消融，不干扰阅读）
+            let ridge_far = 0.60
+                - 0.14 * ((xn - 0.78) * 3.2).cos().max(-0.5)
+                - 0.065 * (xn * 11.5 + 0.6).sin()
+                - 0.028 * (xn * 25.0).cos();
+            let ridge_mid = 0.74
+                - 0.12 * ((xn - 0.64) * 3.6).cos().max(-0.6)
+                - 0.048 * (xn * 9.8 + 1.9).sin()
+                - 0.020 * (xn * 21.0 + 0.4).sin();
+            let ridge_near = 0.84
+                - 0.095 * (xn - 0.18).max(0.0)
+                - 0.036 * (xn * 12.2 + 3.1).sin()
+                - 0.015 * (xn * 29.0).cos();
+
+            // 右上角微弱松烟/青岚水晕，避免顶右角空板
+            let tr_d2 = (xn - 0.92) * (xn - 0.92) * 1.4 + (yn - 0.10) * (yn - 0.10) * 2.6;
+            if tr_d2 < 0.24 {
+                let wash = (1.0 - tr_d2 / 0.24).powi(2) * 0.036;
+                r = r * (1.0 - wash) + 112.0 * wash;
+                g = g * (1.0 - wash) + 124.0 * wash;
+                b = b * (1.0 - wash) + 116.0 * wash;
+            }
+
+            let mist = (1.0 - ((yn - 0.86) / 0.11).abs().clamp(0.0, 1.0)).powi(2) * 0.42;
+            let right_fade = ((xn - 0.14) / 0.34).clamp(0.0, 1.0);
+
+            if yn > ridge_far {
+                let depth = ((yn - ridge_far) / 0.16).clamp(0.0, 1.0);
+                let crest = ((yn - ridge_far) / 0.008).clamp(0.0, 1.0);
+                let a = crest * (1.0 - depth * 0.55) * (1.0 - mist * 0.7) * right_fade * 0.052;
+                r = r * (1.0 - a) + 104.0 * a;
+                g = g * (1.0 - a) + 112.0 * a;
+                b = b * (1.0 - a) + 118.0 * a;
+            }
+            if yn > ridge_mid {
+                let depth = ((yn - ridge_mid) / 0.15).clamp(0.0, 1.0);
+                let crest = ((yn - ridge_mid) / 0.007).clamp(0.0, 1.0);
+                let a = crest * (1.0 - depth * 0.48) * (1.0 - mist * 0.55) * right_fade * 0.068;
+                r = r * (1.0 - a) + 78.0 * a;
+                g = g * (1.0 - a) + 72.0 * a;
+                b = b * (1.0 - a) + 64.0 * a;
+            }
+            if yn > ridge_near {
+                let depth = ((yn - ridge_near) / 0.14).clamp(0.0, 1.0);
+                let crest = ((yn - ridge_near) / 0.006).clamp(0.0, 1.0);
+                let near_fade = ((xn - 0.24) / 0.32).clamp(0.0, 1.0);
+                let a = crest * (1.0 - depth * 0.40) * near_fade * 0.082;
+                r = r * (1.0 - a) + 64.0 * a;
+                g = g * (1.0 - a) + 56.0 * a;
+                b = b * (1.0 - a) + 46.0 * a;
+            }
 
             let off = x * 4;
-            row[off] = b;
-            row[off + 1] = g;
-            row[off + 2] = r;
+            row[off] = b.clamp(0.0, 255.0) as u8;
+            row[off + 1] = g.clamp(0.0, 255.0) as u8;
+            row[off + 2] = r.clamp(0.0, 255.0) as u8;
             row[off + 3] = 255;
         }
     }
 
-    let fiber_count = (w * h) / 1100;
+    let fiber_count = (w * h) / 700;
     for i in 0..fiber_count {
         let mut x = rng.next_f32() * (w as f32 - 1.0);
         let mut y = rng.next_f32() * (h as f32 - 1.0);
         let mut angle = rng.next_f32() * std::f32::consts::TAU;
-        let len = 5 + (rng.next_u64() % 14) as usize;
+        let len = 6 + (rng.next_u64() % 18) as usize;
         let (fr, fg, fb, alpha) = if i % 3 != 0 {
-            (254.0f32, 251.0f32, 244.0f32, 0.28f32)
+            (255.0f32, 251.0f32, 242.0f32, 0.38f32)
         } else {
-            (196.0f32, 182.0f32, 158.0f32, 0.16f32)
+            (182.0f32, 165.0f32, 138.0f32, 0.24f32)
         };
         for _ in 0..len {
             let ix = x as isize;
@@ -96,21 +186,61 @@ pub fn build_paper_texture(width: u32, height: u32) -> Arc<RenderImage> {
                 buf[off + 1] = (buf[off + 1] as f32 * (1.0 - alpha) + fg * alpha) as u8;
                 buf[off + 2] = (buf[off + 2] as f32 * (1.0 - alpha) + fr * alpha) as u8;
             }
-            angle += (rng.next_f32() - 0.5) * 0.42;
+            angle += (rng.next_f32() - 0.5) * 0.45;
             x += angle.cos();
             y += angle.sin();
         }
     }
 
-    let fleck_count = (w * h) / 6500;
+    let fleck_count = (w * h) / 4800;
     for _ in 0..fleck_count {
         let fx = (rng.next_u64() as usize) % w;
         let fy = (rng.next_u64() as usize) % h;
         let off = fy * stride + fx * 4;
-        let alpha = 0.22f32;
-        buf[off] = (buf[off] as f32 * (1.0 - alpha) + 124.0 * alpha) as u8;
-        buf[off + 1] = (buf[off + 1] as f32 * (1.0 - alpha) + 140.0 * alpha) as u8;
-        buf[off + 2] = (buf[off + 2] as f32 * (1.0 - alpha) + 158.0 * alpha) as u8;
+        let alpha = 0.28f32;
+        buf[off] = (buf[off] as f32 * (1.0 - alpha) + 114.0 * alpha) as u8;
+        buf[off + 1] = (buf[off + 1] as f32 * (1.0 - alpha) + 132.0 * alpha) as u8;
+        buf[off + 2] = (buf[off + 2] as f32 * (1.0 - alpha) + 150.0 * alpha) as u8;
+    }
+
+    // 写意墨竹水印：右缘对齐并按松烟墨正片叠底，使竹帘纹与桑皮纤维自然透于墨色之中。
+    if let Some(mask) = bamboo_mask() {
+        let mw = mask.width() as f32;
+        let mh = mask.height() as f32;
+        let scale = (wf / mw).min(hf / mh);
+        let draw_w = mw * scale;
+        let draw_h = mh * scale;
+        let ox = wf - draw_w;
+        let oy = hf - draw_h;
+        for y in 0..h {
+            let sy = (y as f32 - oy) / scale;
+            if sy < 0.0 || sy >= mh {
+                continue;
+            }
+            let row = &mut buf[y * stride..(y + 1) * stride];
+            for x in 0..w {
+                let sx = (x as f32 - ox) / scale;
+                if sx < 0.0 || sx >= mw {
+                    continue;
+                }
+                let d = sample_mask_bilinear(mask, sx, sy);
+                if d <= 0.004 {
+                    continue;
+                }
+                let a = (d * BAMBOO_INK_STRENGTH).clamp(0.0, 0.55);
+                let off = x * 4;
+                // 暖松烟墨色（BGRA）轻度渗入纸面纤维
+                let pr = row[off + 2] as f32;
+                let pg = row[off + 1] as f32;
+                let pb = row[off] as f32;
+                let mul_r = pr * (56.0 / 241.0);
+                let mul_g = pg * (49.0 / 233.0);
+                let mul_b = pb * (40.0 / 217.0);
+                row[off] = (pb * (1.0 - a) + mul_b * a).clamp(0.0, 255.0) as u8;
+                row[off + 1] = (pg * (1.0 - a) + mul_g * a).clamp(0.0, 255.0) as u8;
+                row[off + 2] = (pr * (1.0 - a) + mul_r * a).clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 
     apply_rounded_corner_alpha(buf, w, h, (WINDOW_CORNER_RADIUS - 1.0).max(0.0));

@@ -57,6 +57,7 @@ pub const RECORD_AUDIO_MODES: &[&str] = &[
     RECORD_AUDIO_MIC,
     RECORD_AUDIO_BOTH,
 ];
+pub const DEFAULT_RECORD_FILENAME_TEMPLATE: &str = "rec-{date}_{time}-{kind}";
 
 /// Shared HTTP endpoint for both translation and API OCR.
 #[derive(Debug, Clone, PartialEq)]
@@ -319,6 +320,8 @@ impl Default for LongshotConfig {
 pub struct RecordConfig {
     /// Output directory; empty uses `~/Videos/录屏`.
     pub output_dir: String,
+    /// Filename template supporting `{kind}`, `{date}`, `{time}` (no extension).
+    pub filename_template: String,
     pub fps: u32,
     /// `h264` | `hevc` | `av1` | `vp9`.
     pub codec: String,
@@ -335,6 +338,7 @@ impl Default for RecordConfig {
     fn default() -> Self {
         Self {
             output_dir: String::new(),
+            filename_template: DEFAULT_RECORD_FILENAME_TEMPLATE.into(),
             fps: 60,
             codec: "h264".into(),
             quality: "very_high".into(),
@@ -429,6 +433,7 @@ struct RawLongshot {
 #[derive(Debug, Default, Deserialize)]
 struct RawRecord {
     output_dir: Option<toml::Value>,
+    filename_template: Option<toml::Value>,
     fps: Option<toml::Value>,
     codec: Option<toml::Value>,
     quality: Option<toml::Value>,
@@ -654,6 +659,12 @@ impl Config {
         if let Some(v) = string_value(&raw.record.output_dir) {
             cfg.record.output_dir = v.trim().to_string();
         }
+        if let Some(v) = string_value(&raw.record.filename_template) {
+            let trimmed = v.trim();
+            if crate::prefs::validate_filename_template(trimmed).is_ok() {
+                cfg.record.filename_template = trimmed.to_string();
+            }
+        }
         if let Some(v) = non_negative_u32(&raw.record.fps)
             && (1..=240).contains(&v)
         {
@@ -726,6 +737,8 @@ max_diff = {max_diff}
 [record]
 # 留空默认保存到 ~/Videos/录屏
 output_dir = {rec_output_dir}
+# 文件名模板（不含扩展名）；占位符：{{kind}}（region/fullscreen）、{{date}}、{{time}}
+filename_template = {rec_filename_template}
 fps = {rec_fps}
 # h264 | hevc | av1 | vp9
 codec = {rec_codec}
@@ -756,6 +769,7 @@ cursor = {rec_cursor}
             min_shift_px = self.longshot.min_shift_px,
             max_diff = self.longshot.max_diff,
             rec_output_dir = toml_string(&self.record.output_dir),
+            rec_filename_template = toml_string(&self.record.filename_template),
             rec_fps = self.record.fps,
             rec_codec = toml_string(&self.record.codec),
             rec_quality = toml_string(&self.record.quality),
@@ -1209,5 +1223,24 @@ mod tests {
         assert_eq!(ocr.effective_api_model(&llm), "gpt-4o-mini");
         ocr.api_model = "llava".into();
         assert_eq!(ocr.effective_api_model(&llm), "llava");
+    }
+
+    #[test]
+    fn record_filename_template_round_trips_and_rejects_invalid_on_load() {
+        let cfg = Config {
+            record: RecordConfig {
+                filename_template: "demo-{kind}-{date}_{time}".into(),
+                ..RecordConfig::default()
+            },
+            ..Config::default()
+        };
+        let parsed = Config::from_toml_str(&cfg.to_toml_string());
+        assert_eq!(parsed.record.filename_template, "demo-{kind}-{date}_{time}");
+
+        let fallback = Config::from_toml_str("[record]\nfilename_template = \"../bad\"\n");
+        assert_eq!(
+            fallback.record.filename_template,
+            DEFAULT_RECORD_FILENAME_TEMPLATE
+        );
     }
 }

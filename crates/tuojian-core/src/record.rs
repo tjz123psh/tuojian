@@ -13,10 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::{
-    RECORD_AUDIO_BOTH, RECORD_AUDIO_MIC, RECORD_AUDIO_OFF, RECORD_AUDIO_SYSTEM, RecordConfig,
+    DEFAULT_RECORD_FILENAME_TEMPLATE, RECORD_AUDIO_BOTH, RECORD_AUDIO_MIC, RECORD_AUDIO_OFF,
+    RECORD_AUDIO_SYSTEM, RecordConfig,
 };
 use crate::geom::Rect;
-use crate::proc;
+use crate::{prefs, proc};
 
 const BINARY: &str = "gpu-screen-recorder";
 const STDERR_CAP: usize = 8 * 1024;
@@ -103,20 +104,41 @@ pub fn normalize_even_region(rect: Rect) -> Option<Rect> {
     (w >= 2 && h >= 2).then(|| Rect::new(r.x.max(0), r.y.max(0), w, h))
 }
 
-/// Build an output path such as `~/Videos/录屏/rec-20261231-194012-region.mp4`.
-pub fn next_output_path(dir: &Path, target: RecordTarget, container: &str) -> PathBuf {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let ext = match container.trim() {
+fn container_ext(container: &str) -> &'static str {
+    match container.trim() {
         "mkv" => "mkv",
         "webm" => "webm",
         _ => "mp4",
-    };
-    let base = dir.join(format!("rec-{stamp}-{}.{ext}", target.slug()));
+    }
+}
+
+/// Preview an example recording filename (with extension) using the current local time.
+pub fn preview_filename_template(template: &str, container: &str) -> std::io::Result<String> {
+    let stem = prefs::render_filename_template(template, "region", &chrono::Local::now())?;
+    Ok(format!("{stem}.{}", container_ext(container)))
+}
+
+/// Build an output path using `template` (falling back to
+/// [`DEFAULT_RECORD_FILENAME_TEMPLATE`] if an invalid template slipped into config).
+pub fn next_output_path(
+    dir: &Path,
+    target: RecordTarget,
+    container: &str,
+    template: &str,
+) -> PathBuf {
+    let now = chrono::Local::now();
+    let stem = prefs::render_filename_template(template.trim(), target.slug(), &now)
+        .or_else(|_| {
+            prefs::render_filename_template(DEFAULT_RECORD_FILENAME_TEMPLATE, target.slug(), &now)
+        })
+        .unwrap_or_else(|_| format!("rec-{}", target.slug()));
+    let ext = container_ext(container);
+    let base = dir.join(format!("{stem}.{ext}"));
     if !base.exists() {
         return base;
     }
     for idx in 2..=99 {
-        let candidate = dir.join(format!("rec-{stamp}-{}-{idx}.{ext}", target.slug()));
+        let candidate = dir.join(format!("{stem}-{idx}.{ext}"));
         if !candidate.exists() {
             return candidate;
         }
@@ -214,7 +236,7 @@ impl RecordSession {
         let dir = cfg.resolved_output_dir();
         fs::create_dir_all(&dir)
             .map_err(|err| format!("无法创建录屏目录 {}：{err}", dir.display()))?;
-        let output_path = next_output_path(&dir, target, &cfg.container);
+        let output_path = next_output_path(&dir, target, &cfg.container, &cfg.filename_template);
         let args = build_gsr_args(cfg, target, audio, &output_path)?;
 
         let mut child = Command::new(bin)
@@ -475,5 +497,45 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn next_output_path_applies_template_fallback_and_collision_suffix() {
+        let dir = std::env::temp_dir().join(format!("tuojian-rec-tpl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p1 = next_output_path(
+            &dir,
+            RecordTarget::Region(Rect::new(0, 0, 10, 10)),
+            "mkv",
+            "clip-{kind}",
+        );
+        assert_eq!(
+            p1.file_name().and_then(|s| s.to_str()),
+            Some("clip-region.mkv")
+        );
+        fs::write(&p1, b"").unwrap();
+
+        let p2 = next_output_path(
+            &dir,
+            RecordTarget::Region(Rect::new(0, 0, 10, 10)),
+            "mkv",
+            "clip-{kind}",
+        );
+        assert_eq!(
+            p2.file_name().and_then(|s| s.to_str()),
+            Some("clip-region-2.mkv")
+        );
+
+        let fallback = next_output_path(&dir, RecordTarget::Fullscreen, "mp4", "../bad");
+        let name = fallback.file_name().and_then(|s| s.to_str()).unwrap();
+        assert!(name.starts_with("rec-") && name.ends_with("-fullscreen.mp4"));
+
+        let preview = preview_filename_template("demo-{kind}", "webm").unwrap();
+        assert_eq!(preview, "demo-region.webm");
+        assert!(preview_filename_template("bad/path", "mp4").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

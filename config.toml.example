@@ -44,6 +44,8 @@ max_diff = 9.0
 [record]
 # 留空默认保存到 ~/Videos/录屏
 output_dir = ""
+# 文件名模板（不含扩展名）；占位符：{kind}（region/fullscreen）、{date}、{time}
+filename_template = "rec-{date}_{time}-{kind}"
 fps = 60
 # h264 | hevc | av1 | vp9
 codec = "h264"

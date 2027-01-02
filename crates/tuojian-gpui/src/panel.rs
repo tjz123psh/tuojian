@@ -4,10 +4,12 @@
 //! - 所有修改仅在点击「落盘保存」后经跨进程锁 + 0600 原子写入生效；
 //! - API 密钥默认遮蔽显示，不在日志或状态栏回显任何敏感值。
 
+use crate::icons::ui_icon;
 use crate::paper_texture::build_paper_texture;
 use crate::theme::{
     CINNABAR, FONT_MONO, FONT_SERIF, INDIGO, INDIGO_WASH, INK_MUTED, INK_PRIMARY, INK_RULE_LIGHT,
-    JADE, JADE_WASH, OCHRE, OCHRE_WASH, PAPER_SLIP, SEAL_WASH, c,
+    INK_SECONDARY, INK_WOODBLOCK, JADE, JADE_WASH, OCHRE, OCHRE_WASH, PAPER_SLIP, PAPER_SPINE,
+    SEAL_WASH, c,
 };
 use crate::widgets::{
     SlipButtonKind, carved_button, field_block, ink_hairline, ledger_pair, letter_input, mini_seal,
@@ -15,6 +17,7 @@ use crate::widgets::{
     title_slip, wusilan_sheet, wusilan_window_shell,
 };
 use crate::window_chrome::{float_self_soon, floating_options, unique_window_id};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
@@ -24,8 +27,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tuojian_core::config::{
-    OCR_ENGINE_API, OCR_ENGINE_BUILTIN, RECORD_AUDIO_MODES, RECORD_CODECS, RECORD_CONTAINERS,
-    RECORD_QUALITIES,
+    DEFAULT_RECORD_FILENAME_TEMPLATE, OCR_ENGINE_API, OCR_ENGINE_BUILTIN, RECORD_AUDIO_MODES,
+    RECORD_CODECS, RECORD_CONTAINERS, RECORD_QUALITIES,
 };
 use tuojian_core::prefs::Preferences;
 use tuojian_core::{Config, autostart, io, paths, platform, prefs, record};
@@ -43,12 +46,24 @@ enum PanelPage {
 }
 
 impl PanelPage {
-    const ALL: [(Self, &'static str, &'static str, &'static str); 5] = [
-        (Self::General, "壹", "常规", "落盘与驻留"),
-        (Self::Api, "贰", "接口", "端点与秘钥"),
-        (Self::Text, "叁", "识译", "识字与译文"),
-        (Self::Longshot, "肆", "长卷", "阈值与诊断"),
-        (Self::Record, "伍", "录屏", "格式与音频"),
+    const ALL: [(Self, &'static str, IconName, &'static str, &'static str); 5] = [
+        (
+            Self::General,
+            "壹",
+            IconName::Settings,
+            "常规",
+            "落盘与驻留",
+        ),
+        (Self::Api, "贰", IconName::Globe, "接口", "端点与秘钥"),
+        (Self::Text, "叁", IconName::ScanText, "识译", "识字与译文"),
+        (
+            Self::Longshot,
+            "肆",
+            IconName::ScrollText,
+            "长卷",
+            "阈值与诊断",
+        ),
+        (Self::Record, "伍", IconName::Video, "录屏", "格式与音频"),
     ];
 }
 
@@ -120,6 +135,7 @@ struct PanelView {
     ls_min_shift: Entity<InputState>,
     ls_max_diff: Entity<InputState>,
     rec_output_dir: Entity<InputState>,
+    rec_filename_template: Entity<InputState>,
     rec_fps: Entity<InputState>,
     rec_codec_idx: usize,
     rec_quality_idx: usize,
@@ -225,6 +241,12 @@ impl PanelView {
             base_cfg.record.output_dir.clone(),
             "留空使用 ~/Videos/录屏",
         );
+        let rec_filename_template = mk_input(
+            cx,
+            window,
+            base_cfg.record.filename_template.clone(),
+            DEFAULT_RECORD_FILENAME_TEMPLATE,
+        );
         let rec_fps = mk_input(cx, window, base_cfg.record.fps.to_string(), "60");
         let rec_codec_idx = index_in(RECORD_CODECS, &base_cfg.record.codec, 0);
         let rec_quality_idx = index_in(RECORD_QUALITIES, &base_cfg.record.quality, 2);
@@ -251,6 +273,7 @@ impl PanelView {
             &ls_min_shift,
             &ls_max_diff,
             &rec_output_dir,
+            &rec_filename_template,
             &rec_fps,
         ];
         let mut subs = Vec::with_capacity(all_inputs.len());
@@ -302,6 +325,7 @@ impl PanelView {
             ls_min_shift,
             ls_max_diff,
             rec_output_dir,
+            rec_filename_template,
             rec_fps,
             status: None,
             probing: false,
@@ -353,6 +377,15 @@ impl PanelView {
         )?;
 
         cfg.record.output_dir = self.rec_output_dir.read(cx).value().trim().to_string();
+        let rec_tpl = self
+            .rec_filename_template
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        prefs::validate_filename_template(&rec_tpl)
+            .map_err(|err| format!("录屏文件名模板无效：{err}"))?;
+        cfg.record.filename_template = rec_tpl;
         cfg.record.fps = parse_u64(&self.rec_fps.read(cx).value(), "录屏帧率", 1..=240)? as u32;
         cfg.record.codec = RECORD_CODECS[self.rec_codec_idx.min(RECORD_CODECS.len() - 1)].into();
         cfg.record.quality =
@@ -490,6 +523,9 @@ impl PanelView {
         });
         self.rec_output_dir
             .update(cx, |s, cx| s.set_value(cfg.record.output_dir, window, cx));
+        self.rec_filename_template.update(cx, |s, cx| {
+            s.set_value(cfg.record.filename_template, window, cx)
+        });
         self.rec_fps.update(cx, |s, cx| {
             s.set_value(cfg.record.fps.to_string(), window, cx)
         });
@@ -603,22 +639,27 @@ impl PanelView {
                                     ),
                             ),
                     )
-                    .child(div().flex().flex_col().gap(px(7.)).children(
-                        PanelPage::ALL.into_iter().map(|(page, num, title, hint)| {
-                            let active = self.page == page;
-                            title_slip(
-                                ("panel-nav", page as usize),
-                                num,
-                                title,
-                                hint,
-                                active,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.page = page;
-                                    cx.notify();
+                    .child(
+                        div().flex().flex_col().gap(px(7.)).children(
+                            PanelPage::ALL
+                                .into_iter()
+                                .map(|(page, num, icon, title, hint)| {
+                                    let active = self.page == page;
+                                    title_slip(
+                                        ("panel-nav", page as usize),
+                                        num,
+                                        icon,
+                                        title,
+                                        hint,
+                                        active,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.page = page;
+                                            cx.notify();
+                                        }),
+                                    )
                                 }),
-                            )
-                        }),
-                    ))
+                        ),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
@@ -638,28 +679,28 @@ impl PanelView {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
+                                    .flex_row()
                                     .gap(px(6.))
-                                    .child(carved_button(
+                                    .child(spine_quick_tile(
                                         "q-preview",
+                                        IconName::Eye,
                                         "看图",
-                                        SlipButtonKind::PaperSecondary,
                                         cx.listener(|this, _, _, cx| {
                                             this.open_clipboard_tool("preview", cx);
                                         }),
                                     ))
-                                    .child(carved_button(
+                                    .child(spine_quick_tile(
                                         "q-pin",
+                                        IconName::Pin,
                                         "钉图",
-                                        SlipButtonKind::PaperSecondary,
                                         cx.listener(|this, _, _, cx| {
                                             this.open_clipboard_tool("pin", cx);
                                         }),
                                     ))
-                                    .child(carved_button(
+                                    .child(spine_quick_tile(
                                         "q-ocr",
+                                        IconName::ScanText,
                                         "识字",
-                                        SlipButtonKind::PaperSecondary,
                                         cx.listener(|this, _, _, cx| {
                                             this.open_clipboard_tool("ocr", cx);
                                         }),
@@ -1158,7 +1199,24 @@ impl PanelView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
+        let tpl_f = self
+            .rec_filename_template
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let fps_f = self.rec_fps.read(cx).focus_handle(cx).is_focused(window);
+        let active_container =
+            RECORD_CONTAINERS[self.rec_container_idx.min(RECORD_CONTAINERS.len() - 1)];
+        let codec_labels = ["H.264", "HEVC", "AV1", "VP9"];
+        let quality_labels = ["均衡", "高清", "极清", "原画"];
+        let audio_labels = ["静音", "系统音", "麦克风", "双音轨"];
+        let container_labels = ["MP4", "MKV", "WebM"];
+        let fps_badge = self.rec_fps.read(cx).value().trim().to_string();
+        let fps_badge = if fps_badge.is_empty() {
+            "60".to_string()
+        } else {
+            fps_badge
+        };
         let backend_status = if record::available() {
             "gpu-screen-recorder（已就绪）"
         } else {
@@ -1168,28 +1226,95 @@ impl PanelView {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(8.))
             .child(page_heading(
                 "录屏",
                 "卷伍",
                 "原生硬件录屏配置，仅使用 gpu-screen-recorder；修改保存后下次录屏生效。",
                 "荧幕留影",
             ))
+            // 成片规格铭牌（矿彩点缀，一眼确认当前参数组合）
+            .child(
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(2.))
+                    .bg(hsla(0.10, 0.30, 0.87, 0.58))
+                    .border_1()
+                    .border_color(c(INK_RULE_LIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(ui_icon(IconName::Video, 13.5, c(INK_SECONDARY)))
+                            .child(
+                                div()
+                                    .font_family(FONT_SERIF)
+                                    .text_size(px(11.5))
+                                    .text_color(c(INK_SECONDARY))
+                                    .child("当前成片规格"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(status_stamp(
+                                format!("{fps_badge} fps"),
+                                INDIGO,
+                                INDIGO_WASH,
+                            ))
+                            .child(status_stamp(
+                                format!(
+                                    "{} · {}",
+                                    codec_labels[self.rec_codec_idx.min(codec_labels.len() - 1)],
+                                    quality_labels
+                                        [self.rec_quality_idx.min(quality_labels.len() - 1)]
+                                ),
+                                OCHRE,
+                                OCHRE_WASH,
+                            ))
+                            .child(status_stamp(
+                                container_labels
+                                    [self.rec_container_idx.min(container_labels.len() - 1)],
+                                JADE,
+                                JADE_WASH,
+                            ))
+                            .child(if self.rec_audio_idx == 0 {
+                                status_stamp("静音", INK_MUTED, PAPER_SPINE)
+                            } else {
+                                status_stamp(
+                                    audio_labels[self.rec_audio_idx.min(audio_labels.len() - 1)],
+                                    CINNABAR,
+                                    SEAL_WASH,
+                                )
+                            }),
+                    ),
+            )
             .child(wusilan_sheet(
                 "视频与音频参数",
                 backend_status,
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(18.))
+                            .gap(px(24.))
                             .child(div().flex_1().child(field_block(
                                 "录屏保存目录",
-                                "留空默认 ~/Videos/录屏",
+                                "默认 ~/Videos/录屏",
                                 letter_input(&self.rec_output_dir, dir_f),
                             )))
                             .child(div().w(px(190.)).child(field_block(
@@ -1198,6 +1323,37 @@ impl PanelView {
                                 letter_input(&self.rec_fps, fps_f),
                             ))),
                     )
+                    .child(field_block(
+                        "文件名模板",
+                        "占位符：{kind} 类型（region/fullscreen）/ {date} 日期 / {time} 时间",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(letter_input(&self.rec_filename_template, tpl_f))
+                            .child({
+                                let raw = self
+                                    .rec_filename_template
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_string();
+                                match record::preview_filename_template(&raw, active_container) {
+                                    Ok(name) => div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.5))
+                                        .text_color(c(JADE))
+                                        .child(format!("示例：{name}（重名时自动附序号）"))
+                                        .into_any_element(),
+                                    Err(err) => div()
+                                        .font_family(FONT_SERIF)
+                                        .text_size(px(11.5))
+                                        .text_color(c(CINNABAR))
+                                        .child(format!("模板无效：{err}"))
+                                        .into_any_element(),
+                                }
+                            }),
+                    ))
                     .child(ink_hairline())
                     .child(ruled_row(
                         "默认音轨",
@@ -1350,7 +1506,7 @@ impl Render for PanelView {
                     div()
                         .max_w(px(860.))
                         .px(px(24.))
-                        .py(px(16.))
+                        .py(px(12.))
                         .child(match self.page {
                             PanelPage::General => {
                                 self.render_general(window, cx).into_any_element()
@@ -1397,6 +1553,37 @@ fn split_csv(raw: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+fn spine_quick_tile(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .cursor_pointer()
+        .py(px(7.))
+        .rounded(px(2.))
+        .bg(hsla(0.108, 0.56, 0.97, 0.85))
+        .border_1()
+        .border_b_2()
+        .border_color(c(INK_WOODBLOCK))
+        .hover(|h| h.bg(c(PAPER_SPINE)))
+        .active(|a| a.mt(px(1.)).border_b_1())
+        .on_click(on_click)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .font_family(FONT_SERIF)
+        .text_size(px(11.5))
+        .text_color(c(INK_PRIMARY))
+        .child(ui_icon(icon, 14., c(INK_SECONDARY)))
+        .child(label)
 }
 
 fn parse_u64(raw: &str, name: &str, range: std::ops::RangeInclusive<u64>) -> Result<u64, String> {

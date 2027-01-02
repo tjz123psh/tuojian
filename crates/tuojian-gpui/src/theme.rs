@@ -13,10 +13,10 @@ pub const WINDOW_CORNER_RADIUS: f32 = 24.0;
 pub const PAPER_MARGIN: f32 = 14.0;
 
 /// 纸面层级（熟宣素白 → 笺纸高面 → 书脊沉底）
-pub const PAPER_BASE: u32 = 0xF4EEE2;
-pub const PAPER_SLIP: u32 = 0xFAF6EE;
-pub const PAPER_SPINE: u32 = 0xECE4D5;
-pub const PAPER_DEBOSS: u32 = 0xE6DCCB;
+pub const PAPER_BASE: u32 = 0xF1E8D8;
+pub const PAPER_SLIP: u32 = 0xFCF8F0;
+pub const PAPER_SPINE: u32 = 0xE7DCC9;
+pub const PAPER_DEBOSS: u32 = 0xE1D4BD;
 pub const PAPER_HIGHLIGHT: u32 = 0xFFFDF8;
 
 /// 墨色层级（松烟墨 / 乌丝栏 / 淡墨）
@@ -63,21 +63,21 @@ pub fn sepia_alpha(alpha: f32) -> Hsla {
 pub fn slip_shadows() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: sepia_alpha(0.09),
+            color: sepia_alpha(0.13),
             offset: point(px(0.), px(2.)),
-            blur_radius: px(4.),
+            blur_radius: px(5.),
             spread_radius: px(0.),
             inset: false,
         },
         BoxShadow {
-            color: sepia_alpha(0.05),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(12.),
+            color: sepia_alpha(0.08),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(16.),
             spread_radius: px(-2.),
             inset: false,
         },
         BoxShadow {
-            color: gpui_kit::hsla(0.11, 0.55, 0.99, 0.92),
+            color: gpui_kit::hsla(0.11, 0.60, 0.99, 0.94),
             offset: point(px(0.), px(1.)),
             blur_radius: px(0.),
             spread_radius: px(0.),

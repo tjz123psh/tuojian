@@ -1,11 +1,13 @@
 //! 「古籍笺纸 · 乌丝栏」手工专属构件库。
 
+use crate::icons::ui_icon;
 use crate::theme::{
     CINNABAR, CINNABAR_HOVER, CINNABAR_LACQUER, FONT_MONO, FONT_SERIF, INK_MUTED, INK_PRIMARY,
     INK_RULE, INK_RULE_LIGHT, INK_RULE_SOFT, INK_SECONDARY, INK_WOODBLOCK, PAPER_DEBOSS,
     PAPER_HIGHLIGHT, PAPER_MARGIN, PAPER_SLIP, PAPER_SPINE, SEAL_LINE, SEAL_WASH,
     WINDOW_CORNER_RADIUS, bookmark_shadows, c, slip_shadows,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,9 +39,26 @@ pub fn wusilan_window_shell(
             div().absolute().inset_0().p(px(PAPER_MARGIN)).child(
                 div()
                     .size_full()
+                    .relative()
                     .border_2()
                     .border_color(c(INK_WOODBLOCK))
                     .p(px(3.))
+                    // 四角乌丝栏压印小角花（明清刻本版框细节）
+                    .children(
+                        [(true, true), (false, true), (true, false), (false, false)]
+                            .into_iter()
+                            .map(|(is_left, is_top)| {
+                                div()
+                                    .absolute()
+                                    .w(px(5.))
+                                    .h(px(5.))
+                                    .bg(c(INK_WOODBLOCK))
+                                    .when(is_left, |d| d.left(px(0.)))
+                                    .when(!is_left, |d| d.right(px(0.)))
+                                    .when(is_top, |d| d.top(px(0.)))
+                                    .when(!is_top, |d| d.bottom(px(0.)))
+                            }),
+                    )
                     .child(
                         div()
                             .size_full()
@@ -160,7 +179,7 @@ pub fn page_heading(
 ) -> impl IntoElement {
     div()
         .w_full()
-        .pb(px(10.))
+        .pb(px(7.))
         .border_b_1()
         .border_color(c(INK_WOODBLOCK))
         .flex()
@@ -204,7 +223,8 @@ pub fn wusilan_sheet(
     div()
         .w_full()
         .rounded(px(2.))
-        .bg(c(PAPER_SLIP))
+        // 微微透出底层宣纸竹帘纹与淡墨远山，避免大白块把纸感完全盖死
+        .bg(hsla(0.108, 0.56, 0.97, 0.80))
         .border_1()
         .border_color(c(INK_WOODBLOCK))
         .shadow(slip_shadows())
@@ -212,15 +232,32 @@ pub fn wusilan_sheet(
         .child(
             div()
                 .w_full()
+                .relative()
                 .border_1()
                 .border_color(c(INK_RULE_LIGHT))
                 .flex()
                 .flex_col()
+                .children(
+                    [(true, true), (false, true), (true, false), (false, false)]
+                        .into_iter()
+                        .map(|(is_left, is_top)| {
+                            div()
+                                .absolute()
+                                .w(px(3.5))
+                                .h(px(3.5))
+                                .bg(c(INK_RULE))
+                                .when(is_left, |d| d.left(px(0.)))
+                                .when(!is_left, |d| d.right(px(0.)))
+                                .when(is_top, |d| d.top(px(0.)))
+                                .when(!is_top, |d| d.bottom(px(0.)))
+                        }),
+                )
                 .child(
                     div()
                         .w_full()
                         .px(px(16.))
                         .py(px(7.))
+                        .bg(hsla(0.10, 0.30, 0.89, 0.45))
                         .border_b_1()
                         .border_color(c(INK_RULE_LIGHT))
                         .flex()
@@ -231,7 +268,14 @@ pub fn wusilan_sheet(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(div().w(px(3.)).h(px(13.)).bg(c(CINNABAR)))
+                                .child(
+                                    div()
+                                        .w(px(4.))
+                                        .h(px(12.))
+                                        .bg(c(CINNABAR))
+                                        .border_r_1()
+                                        .border_color(c(CINNABAR_LACQUER)),
+                                )
                                 .child(
                                     div()
                                         .font_family(FONT_SERIF)
@@ -253,10 +297,10 @@ pub fn wusilan_sheet(
                     div()
                         .w_full()
                         .px(px(16.))
-                        .py(px(9.))
+                        .py(px(6.))
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .child(body),
                 ),
         )
@@ -337,23 +381,25 @@ pub fn vertical_note(text: &'static str, color_hex: u32) -> impl IntoElement {
 
 pub fn spine_binding() -> impl IntoElement {
     div()
-        .w(px(10.))
+        .w(px(14.))
         .h_full()
         .flex_shrink_0()
         .relative()
         .flex()
         .flex_row()
         .items_stretch()
-        .justify_between()
         .child(div().w(px(1.5)).h_full().bg(c(INK_WOODBLOCK)))
+        .child(div().w(px(4.)).h_full().bg(hsla(0.088, 0.28, 0.20, 0.08)))
         .child(div().w(px(1.)).h_full().bg(c(INK_RULE_LIGHT)))
+        .child(div().w(px(3.)).h_full().bg(hsla(0.088, 0.25, 0.22, 0.045)))
+        .child(div().w(px(4.5)).h_full().bg(hsla(0.088, 0.22, 0.24, 0.018)))
         .children([92.0f32, 238.0, 384.0, 530.0].into_iter().map(|top_y| {
             div()
                 .absolute()
                 .left(px(0.))
                 .top(px(top_y))
-                .w(px(10.))
-                .h(px(3.))
+                .w(px(9.))
+                .h(px(3.5))
                 .bg(c(PAPER_HIGHLIGHT))
                 .border_y_1()
                 .border_color(c(INK_RULE))
@@ -363,6 +409,7 @@ pub fn spine_binding() -> impl IntoElement {
 pub fn title_slip(
     id: impl Into<ElementId>,
     numeral: &'static str,
+    icon: IconName,
     title: &'static str,
     hint: &'static str,
     active: bool,
@@ -387,13 +434,16 @@ pub fn title_slip(
             transparent_black()
         })
         .when(active, |s| {
-            s.bg(c(PAPER_SLIP))
+            s.bg(hsla(0.108, 0.56, 0.97, 0.90))
                 .shadow(bookmark_shadows())
                 .child(div().w(px(3.)).h(px(26.)).bg(c(CINNABAR)))
         })
         .when(!active, |s| {
             s.bg(transparent_black())
-                .hover(|h| h.bg(c(PAPER_DEBOSS)).border_color(c(INK_RULE_LIGHT)))
+                .hover(|h| {
+                    h.bg(hsla(0.10, 0.28, 0.85, 0.55))
+                        .border_color(c(INK_RULE_LIGHT))
+                })
                 .child(div().w(px(3.)).h(px(26.)).bg(c(INK_RULE_LIGHT)))
         })
         .on_click(on_click)
@@ -424,6 +474,7 @@ pub fn title_slip(
         )
         .child(
             div()
+                .flex_1()
                 .flex()
                 .flex_col()
                 .gap(px(1.))
@@ -450,6 +501,11 @@ pub fn title_slip(
                         .child(hint),
                 ),
         )
+        .child(ui_icon(
+            icon,
+            13.5,
+            if active { c(CINNABAR) } else { c(INK_MUTED) },
+        ))
 }
 
 pub fn seal_toggle(
@@ -578,6 +634,97 @@ pub enum SlipButtonKind {
     SealPrimary,
     PaperSecondary,
     GhostInk,
+}
+
+pub fn carved_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    kind: SlipButtonKind,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    match kind {
+        SlipButtonKind::SealPrimary => div()
+            .id(id)
+            .cursor_pointer()
+            .rounded(px(2.))
+            .bg(c(CINNABAR))
+            .border_1()
+            .border_b_2()
+            .border_color(c(CINNABAR_LACQUER))
+            .p(px(2.))
+            .hover(|h| h.bg(c(CINNABAR_HOVER)))
+            .active(|a| a.mt(px(1.)).border_b_1())
+            .on_click(on_click)
+            .child(
+                div()
+                    .px(px(11.))
+                    .py(px(3.5))
+                    .border_1()
+                    .border_color(hsla(0.03, 0.45, 0.94, 0.45))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .font_family(FONT_SERIF)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(PAPER_HIGHLIGHT))
+                    .child(ui_icon(icon, 13., c(PAPER_HIGHLIGHT)))
+                    .child(label),
+            )
+            .into_any_element(),
+        SlipButtonKind::PaperSecondary => div()
+            .id(id)
+            .cursor_pointer()
+            .rounded(px(2.))
+            .px(px(10.))
+            .py(px(5.5))
+            .bg(c(PAPER_SLIP))
+            .border_1()
+            .border_b_2()
+            .border_color(c(INK_WOODBLOCK))
+            .hover(|h| h.bg(c(PAPER_SPINE)))
+            .active(|a| a.mt(px(1.)).border_b_1())
+            .on_click(on_click)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .font_family(FONT_SERIF)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c(INK_PRIMARY))
+            .child(ui_icon(icon, 13., c(INK_SECONDARY)))
+            .child(label)
+            .into_any_element(),
+        SlipButtonKind::GhostInk => div()
+            .id(id)
+            .cursor_pointer()
+            .rounded(px(2.))
+            .px(px(8.))
+            .py(px(4.5))
+            .bg(transparent_black())
+            .border_1()
+            .border_color(transparent_black())
+            .hover(|h| {
+                h.bg(c(PAPER_DEBOSS))
+                    .border_color(c(INK_RULE_LIGHT))
+                    .text_color(c(INK_PRIMARY))
+            })
+            .on_click(on_click)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.5))
+            .font_family(FONT_SERIF)
+            .text_size(px(12.5))
+            .text_color(c(INK_SECONDARY))
+            .child(ui_icon(icon, 13., c(INK_SECONDARY)))
+            .child(label)
+            .into_any_element(),
+    }
 }
 
 pub fn carved_button(
@@ -737,7 +884,7 @@ pub fn ruled_row(
 ) -> impl IntoElement {
     div()
         .w_full()
-        .py(px(5.))
+        .py(px(3.5))
         .flex()
         .items_center()
         .justify_between()

@@ -1,5 +1,6 @@
 mod annotate_model;
 mod annotate_render;
+mod icons;
 mod longshot;
 mod overlay_dock;
 mod panel;
@@ -355,7 +356,7 @@ fn main() {
     };
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::TuojianAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply_wusilan_theme(cx);

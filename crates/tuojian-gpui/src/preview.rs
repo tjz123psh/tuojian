@@ -7,9 +7,11 @@ use crate::annotate_render::{
     draw_annotation_onto, pixmap_from_base, pixmap_to_gpui, render_crop_to_rgb8,
     render_effect_patch, render_pixmap,
 };
+use crate::icons::{paper_tooltip, tool_group_shortcut, tool_icon, ui_icon};
 use crate::paper_texture::{build_paper_texture, rgb8_to_render_image};
 use crate::region::{
-    make_initial_draft_for, render_draft_overlay_scaled, tb_action, toggle_chip, update_draft_item,
+    make_initial_draft_for, render_draft_overlay_scaled, tb_action, tb_icon_action, toggle_chip,
+    toggle_icon_chip, update_draft_item,
 };
 use crate::theme::{
     CINNABAR, FONT_MONO, FONT_SERIF, INDIGO, INDIGO_WASH, INK_MUTED, INK_PRIMARY, INK_RULE_LIGHT,
@@ -17,9 +19,11 @@ use crate::theme::{
     PAPER_SPINE, SEAL_WASH, STAGE_BG, c, slip_shadows,
 };
 use crate::widgets::{
-    SlipButtonKind, carved_button, mini_seal, status_stamp, wusilan_window_shell,
+    SlipButtonKind, carved_button, carved_icon_button, mini_seal, status_stamp,
+    wusilan_window_shell,
 };
 use crate::window_chrome::{float_self_soon, floating_options, unique_window_id};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -546,19 +550,38 @@ impl PreviewView {
                                 group.label()
                             };
                             let has_more = group.tools().len() > 1;
-                            let label = if has_more && active {
-                                format!("{base_label}·{}", self.tool.label())
-                            } else if has_more {
-                                format!("{base_label}▾")
+                            let current_tool = if active {
+                                self.tool
+                            } else {
+                                self.group_last_tool[group as usize]
+                            };
+                            let icon = if group == ToolGroup::Select {
+                                IconName::Hand
+                            } else {
+                                tool_icon(current_tool)
+                            };
+                            let icon_color = if active {
+                                c(CINNABAR)
+                            } else {
+                                c(INK_SECONDARY)
+                            };
+                            let tip_label = if has_more {
+                                format!("{base_label} · {}", current_tool.label())
                             } else {
                                 base_label.to_string()
                             };
+                            let tip_key = tool_group_shortcut(group);
                             div()
                                 .id(("ptg", group as usize))
                                 .cursor_pointer()
-                                .px(px(8.))
-                                .py(px(3.))
+                                .h(px(26.))
+                                .px(if has_more { px(5.) } else { px(6.) })
                                 .rounded(px(1.5))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(1.))
                                 .border_b_2()
                                 .border_color(if active {
                                     c(CINNABAR)
@@ -571,6 +594,9 @@ impl PreviewView {
                                     transparent_black()
                                 })
                                 .hover(|h| if active { h } else { h.bg(c(PAPER_SPINE)) })
+                                .tooltip(move |_, cx| {
+                                    paper_tooltip(tip_label.clone(), Some(tip_key), cx)
+                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.text_anchor.is_some() {
                                         this.commit_text(window, cx);
@@ -578,19 +604,14 @@ impl PreviewView {
                                     this.activate_group(group, false);
                                     cx.notify();
                                 }))
-                                .font_family(FONT_SERIF)
-                                .text_size(px(12.))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
+                                .child(ui_icon(icon, 14.5, icon_color))
+                                .when(has_more, |el| {
+                                    el.child(div().pt(px(5.)).child(ui_icon(
+                                        IconName::ChevronDown,
+                                        8.5,
+                                        if active { c(CINNABAR) } else { c(INK_MUTED) },
+                                    )))
                                 })
-                                .text_color(if active {
-                                    c(CINNABAR)
-                                } else {
-                                    c(INK_SECONDARY)
-                                })
-                                .child(label)
                         }),
                     ))
                     .child(
@@ -598,11 +619,13 @@ impl PreviewView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.))
-                            .child(tb_action(
+                            .gap(px(2.))
+                            .child(tb_icon_action(
                                 "pv-undo",
-                                "撤销",
+                                IconName::Undo2,
                                 self.history.can_undo(),
+                                "撤销",
+                                Some("Ctrl+Z"),
                                 cx.listener(|this, _, _, cx| {
                                     if this.history.undo() {
                                         this.rebuild_committed();
@@ -610,10 +633,12 @@ impl PreviewView {
                                     }
                                 }),
                             ))
-                            .child(tb_action(
+                            .child(tb_icon_action(
                                 "pv-redo",
-                                "重做",
+                                IconName::Redo2,
                                 self.history.can_redo(),
+                                "重做",
+                                Some("Ctrl+Y"),
                                 cx.listener(|this, _, _, cx| {
                                     if this.history.redo() {
                                         this.rebuild_committed();
@@ -621,10 +646,13 @@ impl PreviewView {
                                     }
                                 }),
                             ))
-                            .child(tb_action(
+                            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(c(INK_RULE_LIGHT)))
+                            .child(tb_icon_action(
                                 "pv-clear",
-                                "清空",
+                                IconName::Trash,
                                 !self.history.items().is_empty(),
+                                "清空批注",
+                                None,
                                 cx.listener(|this, _, _, cx| {
                                     this.history = History::new();
                                     this.rebuild_committed();
@@ -647,8 +675,9 @@ impl PreviewView {
                             bar.child(div().flex().flex_row().items_center().gap(px(4.)).children(
                                 group_tools.iter().copied().map(|tool| {
                                     let active = self.tool == tool;
-                                    toggle_chip(
+                                    toggle_icon_chip(
                                         ("pts", tool as usize),
+                                        tool_icon(tool),
                                         tool.label(),
                                         active,
                                         cx.listener(move |this, _, window, cx| {
@@ -890,14 +919,20 @@ impl Render for PreviewView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(6.))
-                    .child(carved_button(
+                    .child(carved_icon_button(
                         "pv-paste",
+                        IconName::ClipboardPaste,
                         "粘贴",
                         SlipButtonKind::GhostInk,
                         cx.listener(|this, _, _, cx| this.paste_clipboard(cx)),
                     ))
-                    .child(carved_button(
+                    .child(carved_icon_button(
                         "pv-edit",
+                        if self.editing {
+                            IconName::Check
+                        } else {
+                            IconName::PenLine
+                        },
                         if self.editing { "完成" } else { "编辑" },
                         if self.editing {
                             SlipButtonKind::SealPrimary
@@ -906,8 +941,9 @@ impl Render for PreviewView {
                         },
                         cx.listener(|this, _, window, cx| this.toggle_editing(window, cx)),
                     ))
-                    .child(carved_button(
+                    .child(carved_icon_button(
                         "pv-pin",
+                        IconName::Pin,
                         "钉图",
                         SlipButtonKind::PaperSecondary,
                         cx.listener(|this, _, _, cx| {
@@ -916,8 +952,9 @@ impl Render for PreviewView {
                             }
                         }),
                     ))
-                    .child(carved_button(
+                    .child(carved_icon_button(
                         "pv-copy",
+                        IconName::Copy,
                         "复制",
                         SlipButtonKind::PaperSecondary,
                         cx.listener(|this, _, _, cx| this.copy_full(cx)),

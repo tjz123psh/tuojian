@@ -13,12 +13,14 @@ use crate::annotate_render::{
     draw_annotation_onto, pixmap_from_base, pixmap_to_gpui, render_crop_to_rgb8,
     render_effect_patch, render_pixmap,
 };
+use crate::icons::{paper_tooltip, tool_group_shortcut, tool_icon, ui_icon};
 use crate::theme::{
     CINNABAR, CINNABAR_HOVER, CINNABAR_LACQUER, FONT_MONO, FONT_SERIF, INK_MUTED, INK_PRIMARY,
     INK_RULE_LIGHT, INK_SECONDARY, INK_WOODBLOCK, JADE, JADE_WASH, PAPER_HIGHLIGHT, PAPER_SLIP,
     PAPER_SPINE, SEAL_WASH, c, slip_shadows,
 };
 use crate::window_chrome::unique_window_id;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -985,10 +987,10 @@ impl RegionView {
         let show_subtools = group_tools.len() > 1;
         let right_inset = (sw as f32 - sel.x2() as f32)
             .max(12.0)
-            .min((sw as f32 - 700.0).max(12.0));
+            .min((sw as f32 - 676.0).max(12.0));
         let attr_right_inset = (sw as f32 - sel.x2() as f32)
             .max(12.0)
-            .min((sw as f32 - 660.0).max(12.0));
+            .min((sw as f32 - 620.0).max(12.0));
         let has_attr_bar = show_subtools
             || self.tool.shows_color()
             || self.tool.shows_stroke()
@@ -1025,19 +1027,33 @@ impl RegionView {
                     .children(ToolGroup::ALL.into_iter().map(|group| {
                         let active = active_group == group;
                         let has_more = group.tools().len() > 1;
-                        let label = if has_more && active {
-                            format!("{}·{}", group.label(), self.tool.label())
-                        } else if has_more {
-                            format!("{}▾", group.label())
+                        let current_tool = if active {
+                            self.tool
+                        } else {
+                            self.group_last_tool[group as usize]
+                        };
+                        let icon_color = if active {
+                            c(CINNABAR)
+                        } else {
+                            c(INK_SECONDARY)
+                        };
+                        let tip_label = if has_more {
+                            format!("{} · {}", group.label(), current_tool.label())
                         } else {
                             group.label().to_string()
                         };
+                        let tip_key = tool_group_shortcut(group);
                         div()
                             .id(("rtg", group as usize))
                             .cursor_pointer()
-                            .px(px(8.))
-                            .py(px(4.))
+                            .h(px(26.))
+                            .px(if has_more { px(5.) } else { px(6.) })
                             .rounded(px(1.5))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(1.))
                             .border_b_2()
                             .border_color(if active {
                                 c(CINNABAR)
@@ -1050,6 +1066,9 @@ impl RegionView {
                                 transparent_black()
                             })
                             .hover(|h| if active { h } else { h.bg(c(PAPER_SPINE)) })
+                            .tooltip(move |_, cx| {
+                                paper_tooltip(tip_label.clone(), Some(tip_key), cx)
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.text_anchor.is_some() {
                                     this.commit_text(window, cx);
@@ -1057,25 +1076,22 @@ impl RegionView {
                                 this.activate_group(group, false);
                                 cx.notify();
                             }))
-                            .font_family(FONT_SERIF)
-                            .text_size(px(12.))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
+                            .child(ui_icon(tool_icon(current_tool), 14.5, icon_color))
+                            .when(has_more, |el| {
+                                el.child(div().pt(px(5.)).child(ui_icon(
+                                    IconName::ChevronDown,
+                                    8.5,
+                                    if active { c(CINNABAR) } else { c(INK_MUTED) },
+                                )))
                             })
-                            .text_color(if active {
-                                c(CINNABAR)
-                            } else {
-                                c(INK_SECONDARY)
-                            })
-                            .child(label)
                     }))
-                    .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c(INK_RULE_LIGHT)))
-                    .child(tb_action(
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(c(INK_RULE_LIGHT)))
+                    .child(tb_icon_action(
                         "rt-undo",
-                        "撤销",
+                        IconName::Undo2,
                         self.history.can_undo(),
+                        "撤销",
+                        Some("Ctrl+Z"),
                         cx.listener(|this, _, _, cx| {
                             if this.history.undo() {
                                 this.rebuild_committed();
@@ -1083,10 +1099,12 @@ impl RegionView {
                             }
                         }),
                     ))
-                    .child(tb_action(
+                    .child(tb_icon_action(
                         "rt-redo",
-                        "重做",
+                        IconName::Redo2,
                         self.history.can_redo(),
+                        "重做",
+                        Some("Ctrl+Y"),
                         cx.listener(|this, _, _, cx| {
                             if this.history.redo() {
                                 this.rebuild_committed();
@@ -1094,35 +1112,38 @@ impl RegionView {
                             }
                         }),
                     ))
-                    .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c(INK_RULE_LIGHT)))
-                    .child(tb_action(
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(c(INK_RULE_LIGHT)))
+                    .child(tb_icon_label_action(
                         "rt-longshot",
+                        IconName::ScrollText,
                         "长图",
-                        true,
                         cx.listener(|this, _, window, cx| this.action_longshot(window, cx)),
                     ))
-                    .child(tb_action(
+                    .child(tb_icon_label_action(
                         "rt-record",
+                        IconName::Video,
                         "录屏",
-                        true,
                         cx.listener(|this, _, window, cx| this.action_record(window, cx)),
                     ))
-                    .child(tb_action(
+                    .child(tb_icon_label_action(
                         "rt-ocr",
+                        IconName::ScanText,
                         "识字",
-                        true,
                         cx.listener(|this, _, window, cx| this.action_ocr(window, cx)),
                     ))
-                    .child(tb_action(
+                    .child(tb_icon_label_action(
                         "rt-pin",
+                        IconName::Pin,
                         "钉图",
-                        true,
                         cx.listener(|this, _, window, cx| this.action_pin(window, cx)),
                     ))
-                    .child(tb_action(
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(c(INK_RULE_LIGHT)))
+                    .child(tb_icon_action(
                         "rt-copy",
-                        "复制",
+                        IconName::Copy,
                         true,
+                        "复制",
+                        Some("Ctrl+C"),
                         cx.listener(|this, _, window, cx| this.action_copy(window, cx)),
                     ))
                     .child(
@@ -1130,14 +1151,18 @@ impl RegionView {
                             .id("rt-save")
                             .cursor_pointer()
                             .ml(px(3.))
+                            .h(px(26.))
                             .px(px(11.))
-                            .py(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded(px(1.5))
                             .bg(c(CINNABAR))
                             .border_1()
                             .border_b_2()
                             .border_color(c(CINNABAR_LACQUER))
                             .hover(|h| h.bg(c(CINNABAR_HOVER)))
+                            .tooltip(|_, cx| paper_tooltip("落盘", Some("Enter"), cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.action_save(window, cx)),
                             )
@@ -1147,10 +1172,17 @@ impl RegionView {
                             .text_color(c(PAPER_HIGHLIGHT))
                             .child("落盘"),
                     )
-                    .child(tb_action("rt-cancel", "×", true, |_, window, _| {
-                        crate::runtime::set_exit_cancelled();
-                        window.remove_window();
-                    })),
+                    .child(div().ml(px(2.)).child(tb_icon_action(
+                        "rt-cancel",
+                        IconName::X,
+                        true,
+                        "取消",
+                        Some("Esc"),
+                        |_, window, _| {
+                            crate::runtime::set_exit_cancelled();
+                            window.remove_window();
+                        },
+                    ))),
             );
 
         let attr_bar = if has_attr_bar {
@@ -1179,8 +1211,9 @@ impl RegionView {
                                     div().flex().flex_row().items_center().gap(px(4.)).children(
                                         group_tools.iter().copied().map(|tool| {
                                             let active = self.tool == tool;
-                                            toggle_chip(
+                                            toggle_icon_chip(
                                                 ("rts", tool as usize),
+                                                tool_icon(tool),
                                                 tool.label(),
                                                 active,
                                                 cx.listener(move |this, _, window, cx| {
@@ -1979,6 +2012,105 @@ pub(crate) fn tb_action(
                 .hover(|h| h.bg(c(PAPER_SPINE)))
                 .on_click(on_click)
         })
+        .child(label)
+}
+
+pub(crate) fn tb_icon_action(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    enabled: bool,
+    tooltip: &'static str,
+    shortcut: Option<&'static str>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(26.))
+        .h(px(26.))
+        .rounded(px(1.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(move |_, cx| paper_tooltip(tooltip, shortcut, cx))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|h| h.bg(c(PAPER_SPINE)))
+                .on_click(on_click)
+        })
+        .child(ui_icon(
+            icon,
+            14.5,
+            if enabled {
+                c(INK_PRIMARY)
+            } else {
+                c(INK_MUTED)
+            },
+        ))
+}
+
+fn tb_icon_label_action(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(6.))
+        .rounded(px(1.5))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .cursor_pointer()
+        .hover(|h| h.bg(c(PAPER_SPINE)))
+        .on_click(on_click)
+        .font_family(FONT_SERIF)
+        .text_size(px(12.))
+        .text_color(c(INK_PRIMARY))
+        .child(ui_icon(icon, 13., c(INK_SECONDARY)))
+        .child(label)
+}
+
+pub(crate) fn toggle_icon_chip(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let fg = if active {
+        c(CINNABAR)
+    } else {
+        c(INK_SECONDARY)
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px(px(7.))
+        .py(px(2.5))
+        .rounded(px(1.5))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .border_1()
+        .border_color(if active {
+            c(CINNABAR)
+        } else {
+            c(INK_RULE_LIGHT)
+        })
+        .bg(if active {
+            c(SEAL_WASH)
+        } else {
+            c(PAPER_HIGHLIGHT)
+        })
+        .on_click(on_click)
+        .font_family(FONT_SERIF)
+        .text_size(px(11.5))
+        .text_color(fg)
+        .child(ui_icon(icon, 12.5, fg))
         .child(label)
 }
 
