@@ -9,6 +9,11 @@ All notable changes to tuojian (formerly vellum) are documented here. The Rust r
 - Configurable `[record].filename_template` (`{kind}` / `{date}` / `{time}`) with live workbench preview, codec × container compatibility validation (`WebM` allows `VP9` / `AV1` only), record output-dir validation, and partial-file cleanup (`<64 KiB`) on abnormal encoder exit.
 - Workbench keyboard navigation (`Ctrl+1`–`5`, `Ctrl+S`) and inline unsaved-changes close confirmation (`放弃并关闭 / 继续编辑 / 保存并关闭`).
 - Tiled, viewport-culled rendering (`4096×2048` tiles with `160 px` overscan) in the `展卷` preview viewer so oversized long screenshots (`1080×30000` tested) stay within GPU texture limits while keeping full-resolution export.
+- Screenshot quick tools: `tuojian region --delay N`, `--last-region` (persisted privately in `last-region.json` with tray entry), `Space` to select full screen in capture mode, and standalone `tuojian pick-color` (with tray entry).
+- `展卷` Preview 2.0: right-side overview thumbnail rail (click/drag scrubbing, auto-hidden on narrow windows), `Home`/`End`/`PageUp`/`PageDown`/`+`/`-`/`0` navigation, `Ctrl+O` portal open + drag-and-drop (`ExternalPaths`), `Ctrl+Shift+S` portal Save As (`save_image_to_path` preserving symlinks/permissions), `Ctrl+Shift+C` copy visible viewport, `\` compare original, and in-viewer crop tool.
+- Recording Pro: `gpu-screen-recorder -ipc` pause/resume (`tuojian record --pause`, tray toggle, `tuojian status` showing `正在录屏（已暂停）` / `record_paused`), post-save notification actions (`打开文件` / `打开目录`), and selectable audio input/output devices (`--list-audio-devices` in workbench).
+- Restored workbench `卷陆 · 热键` (`Ctrl+6`) tab for XDG GlobalShortcuts status/enable/disable/configure plus read-only niri inspection and explicitly confirmed `install`/`remove`.
+- Per-tool independent style memory (`ToolStyleMemory`), annotation object editing (select, drag-move, `Delete`/`Backspace`, Arrow/`Shift`+Arrow nudge, double-click text re-edit) with snapshot undo/redo in both `region` and `展卷`.
 
 ### Changed
 - Report the actual `platform::active_capture_backend().name()` in `tuojian doctor` (and warn honestly on KDE that `0.4.x` GPUI has not yet re-integrated `KWin ScreenShot2`).
