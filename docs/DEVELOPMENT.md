@@ -90,3 +90,9 @@ TUOJIAN_SOURCE_REF=<40位提交SHA> bash install-remote.sh
 只有包含版本化安装器的提交才会运行；临时源码会清理，安装版本保存在用户级版本根。该开发通道不代替正式二进制发行包。
 
 详情见[发布格式](RELEASE_FORMAT.md)与[历史执行计划](archive/PRODUCT_EXECUTION_PLAN.md)。
+
+## 待办与已知问题
+
+- **托盘多次点击打开多个工作台窗口**（2027-01-02 记录）：连续点击系统托盘图标或重复执行 `tuojian panel` 会启动多个工作台窗口，下次与其他使用反馈一并改为单实例/唤起已有窗口。
+- **环境暂不支持、按计划延后的项目**：KDE `KWin ScreenShot2` 捕获恢复与虚拟机实测、HiDPI 缩放坐标分离（`OutputGeometry` / `scale_factor()`）、多显示器独立覆盖层与录屏显示器选择（`--list-monitors`）、窗口截图。
+- **既有无关警告**：`crates/tuojian-text/Cargo.toml:13` 存在未使用的 `anyhow` 依赖。
