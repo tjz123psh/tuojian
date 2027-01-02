@@ -308,3 +308,101 @@ pub fn rgb8_to_render_image(src: &Rgb8) -> Arc<RenderImage> {
 
     Arc::new(RenderImage::new(vec![Frame::new(img)]))
 }
+
+/// 预览切片：保证每块 GPU 纹理不超过硬件尺寸上限，超长图/超宽图不模糊、不黑屏。
+#[derive(Clone)]
+pub struct ImageTile {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    pub tex: Arc<RenderImage>,
+}
+
+/// 按 `max_tile_w × max_tile_h` 将 `Rgb8` 切为 BGRA 纹理块（普通尺寸直接单块零额外开销）。
+pub fn rgb8_to_tiles(src: &Rgb8, max_tile_w: usize, max_tile_h: usize) -> Vec<ImageTile> {
+    if src.width == 0 || src.height == 0 {
+        return Vec::new();
+    }
+    let tw_cap = max_tile_w.max(1);
+    let th_cap = max_tile_h.max(1);
+    if src.width <= tw_cap && src.height <= th_cap {
+        return vec![ImageTile {
+            x: 0,
+            y: 0,
+            w: src.width,
+            h: src.height,
+            tex: rgb8_to_render_image(src),
+        }];
+    }
+    let mut tiles = Vec::new();
+    let mut y = 0;
+    while y < src.height {
+        let th = (src.height - y).min(th_cap);
+        let mut x = 0;
+        while x < src.width {
+            let tw = (src.width - x).min(tw_cap);
+            let mut img = RgbaImage::new(tw as u32, th as u32);
+            let dst: &mut [u8] = img.as_mut();
+            let dst_stride = tw * 4;
+            for row_i in 0..th {
+                let srow = src.row(y + row_i);
+                let drow = &mut dst[row_i * dst_stride..(row_i + 1) * dst_stride];
+                for col_i in 0..tw {
+                    let si = (x + col_i) * 3;
+                    let di = col_i * 4;
+                    drow[di] = srow[si + 2];
+                    drow[di + 1] = srow[si + 1];
+                    drow[di + 2] = srow[si];
+                    drow[di + 3] = 255;
+                }
+            }
+            tiles.push(ImageTile {
+                x,
+                y,
+                w: tw,
+                h: th,
+                tex: Arc::new(RenderImage::new(vec![Frame::new(img)])),
+            });
+            x += tw;
+        }
+        y += th;
+    }
+    tiles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb8_to_tiles_partitions_tall_and_wide_images_without_gaps() {
+        let normal = Rgb8::from_raw(64, 48, vec![10; 64 * 48 * 3]);
+        let one = rgb8_to_tiles(&normal, 4096, 2048);
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].x, one[0].y, one[0].w, one[0].h), (0, 0, 64, 48));
+
+        let tall = Rgb8::from_raw(10, 5000, vec![20; 10 * 5000 * 3]);
+        let strips = rgb8_to_tiles(&tall, 4096, 2048);
+        assert_eq!(strips.len(), 3);
+        assert_eq!(
+            (
+                strips[0].y,
+                strips[0].h,
+                strips[1].y,
+                strips[1].h,
+                strips[2].y,
+                strips[2].h
+            ),
+            (0, 2048, 2048, 2048, 4096, 904)
+        );
+
+        let wide = Rgb8::from_raw(5000, 10, vec![30; 5000 * 10 * 3]);
+        let cols = rgb8_to_tiles(&wide, 4096, 2048);
+        assert_eq!(cols.len(), 2);
+        assert_eq!(
+            (cols[0].x, cols[0].w, cols[1].x, cols[1].w),
+            (0, 4096, 4096, 904)
+        );
+    }
+}

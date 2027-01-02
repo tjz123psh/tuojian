@@ -72,6 +72,65 @@ pub fn pixmap_to_gpui(pixmap: &Pixmap) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(img)]))
 }
 
+/// 将 `tiny-skia` 画布切分为不超过 `max_tile_w × max_tile_h` 的预览纹理块。
+pub fn pixmap_to_tiles(
+    pixmap: &Pixmap,
+    max_tile_w: usize,
+    max_tile_h: usize,
+) -> Vec<crate::paper_texture::ImageTile> {
+    let w = pixmap.width() as usize;
+    let h = pixmap.height() as usize;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let tw_cap = max_tile_w.max(1);
+    let th_cap = max_tile_h.max(1);
+    if w <= tw_cap && h <= th_cap {
+        return vec![crate::paper_texture::ImageTile {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            tex: pixmap_to_gpui(pixmap),
+        }];
+    }
+    let src = pixmap.data();
+    let src_stride = w * 4;
+    let mut tiles = Vec::new();
+    let mut y = 0;
+    while y < h {
+        let th = (h - y).min(th_cap);
+        let mut x = 0;
+        while x < w {
+            let tw = (w - x).min(tw_cap);
+            let mut bgra = vec![0u8; tw * th * 4];
+            let dst_stride = tw * 4;
+            for row_i in 0..th {
+                let srow = &src[(y + row_i) * src_stride + x * 4..][..dst_stride];
+                let drow = &mut bgra[row_i * dst_stride..(row_i + 1) * dst_stride];
+                for i in (0..dst_stride).step_by(4) {
+                    drow[i] = srow[i + 2];
+                    drow[i + 1] = srow[i + 1];
+                    drow[i + 2] = srow[i];
+                    drow[i + 3] = 255;
+                }
+            }
+            let img = RgbaImage::from_raw(tw as u32, th as u32, bgra)
+                .expect("bgra tile buffer size matches");
+            tiles.push(crate::paper_texture::ImageTile {
+                x,
+                y,
+                w: tw,
+                h: th,
+                tex: Arc::new(RenderImage::new(vec![Frame::new(img)])),
+            });
+            x += tw;
+        }
+        y += th;
+    }
+    tiles
+}
+
 /// 仅对马赛克/模糊草稿渲染脏矩形补丁纹理，避免拖拽时重建整张全屏纹理。
 pub fn render_effect_patch(base: &Rgb8, item: &Annotation) -> Option<(Rect, Arc<RenderImage>)> {
     let (raw_rect, is_mosaic, param) = match item {

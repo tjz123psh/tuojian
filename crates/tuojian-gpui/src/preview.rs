@@ -4,11 +4,11 @@ use crate::annotate_model::{
     Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, format_hex, snap_angle,
 };
 use crate::annotate_render::{
-    draw_annotation_onto, pixmap_from_base, pixmap_to_gpui, render_crop_to_rgb8,
+    draw_annotation_onto, pixmap_from_base, pixmap_to_tiles, render_crop_to_rgb8,
     render_effect_patch, render_pixmap,
 };
 use crate::icons::{paper_tooltip, tool_group_shortcut, tool_icon, ui_icon};
-use crate::paper_texture::{build_paper_texture, rgb8_to_render_image};
+use crate::paper_texture::{ImageTile, build_paper_texture, rgb8_to_tiles};
 use crate::region::{
     make_initial_draft_for, render_draft_overlay_scaled, tb_action, tb_icon_action, toggle_chip,
     toggle_icon_chip, update_draft_item,
@@ -37,6 +37,11 @@ pub const PREVIEW_W: u32 = 1080;
 pub const PREVIEW_H: u32 = 740;
 /// 超过 24 MP 时禁止进入内存编辑以防 OOM（浏览/复制/落盘不受影响）。
 const MAX_EDIT_PIXELS: usize = 24_000_000;
+/// 预览单块 GPU 纹理上限（4096×2048，兼容常见 Vulkan/GL 硬件限制并避免整图上传爆显存）。
+const PREVIEW_TILE_W: usize = 4096;
+const PREVIEW_TILE_H: usize = 2048;
+/// 视口裁剪过扫描边距（逻辑像素），滚动时提前挂载相邻切片减少空白闪烁。
+const TILE_OVERSCAN_PX: f32 = 160.0;
 
 #[derive(Clone)]
 enum PreviewStatus {
@@ -115,7 +120,7 @@ struct PreviewView {
     paper_bg: Arc<RenderImage>,
     label: SharedString,
     rgb: Option<Arc<Rgb8>>,
-    tex: Option<Arc<RenderImage>>,
+    tiles: Vec<ImageTile>,
     stale_images: Vec<Arc<RenderImage>>,
     loading: bool,
     busy: bool,
@@ -164,7 +169,7 @@ impl PreviewView {
             paper_bg: build_paper_texture(PREVIEW_W, PREVIEW_H),
             label,
             rgb: None,
-            tex: None,
+            tiles: Vec::new(),
             stale_images: Vec::new(),
             loading: false,
             busy: false,
@@ -208,7 +213,7 @@ impl PreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tex = rgb8_to_render_image(&rgb);
+        let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
         let zoom = fit_zoom(rgb.width, rgb.height);
         let status = match notice {
             Some(msg) if !msg.trim().is_empty() => PreviewStatus::Warn(msg.into()),
@@ -216,7 +221,7 @@ impl PreviewView {
         };
         let mut view = Self::base_new(label.into(), status, window, cx);
         view.rgb = Some(rgb);
-        view.tex = Some(tex);
+        view.tiles = tiles;
         view.zoom = zoom;
         view
     }
@@ -235,21 +240,21 @@ impl PreviewView {
         view.loading = true;
         let task = cx.background_executor().spawn(async move {
             let rgb = Rgb8::load(&path)?;
-            let tex = rgb8_to_render_image(&rgb);
-            Ok::<_, String>((Arc::new(rgb), tex))
+            let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
+            Ok::<_, String>((Arc::new(rgb), tiles))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((rgb, tex)) => {
+                    Ok((rgb, tiles)) => {
                         this.reset_edit_state();
                         this.zoom = fit_zoom(rgb.width, rgb.height);
                         this.status =
                             PreviewStatus::Ok(format!("{}×{}", rgb.width, rgb.height).into());
                         this.rgb = Some(rgb);
-                        this.replace_tex(tex);
+                        this.replace_tiles(tiles);
                     }
                     Err(err) => {
                         this.status = PreviewStatus::Error(format!("打开失败：{err}").into());
@@ -262,9 +267,9 @@ impl PreviewView {
         view
     }
 
-    fn replace_tex(&mut self, next: Arc<RenderImage>) {
-        if let Some(old) = self.tex.replace(next) {
-            self.stale_images.push(old);
+    fn replace_tiles(&mut self, next: Vec<ImageTile>) {
+        for old in std::mem::replace(&mut self.tiles, next) {
+            self.stale_images.push(old.tex);
         }
     }
 
@@ -359,8 +364,8 @@ impl PreviewView {
             .committed_pixmap
             .get_or_insert_with(|| pixmap_from_base(base));
         draw_annotation_onto(pm, base, item);
-        let next = pixmap_to_gpui(pm);
-        self.replace_tex(next);
+        let next = pixmap_to_tiles(pm, PREVIEW_TILE_W, PREVIEW_TILE_H);
+        self.replace_tiles(next);
     }
 
     fn rebuild_committed(&mut self) {
@@ -368,9 +373,9 @@ impl PreviewView {
             return;
         };
         let pm = render_pixmap(base, self.history.items(), None);
-        let next = pixmap_to_gpui(&pm);
+        let next = pixmap_to_tiles(&pm, PREVIEW_TILE_W, PREVIEW_TILE_H);
         self.committed_pixmap = Some(pm);
-        self.replace_tex(next);
+        self.replace_tiles(next);
     }
 
     fn update_draft_patch(&mut self) {
@@ -485,7 +490,7 @@ impl PreviewView {
         match io::paste_image_result() {
             Ok(rgb) => {
                 self.reset_edit_state();
-                let tex = rgb8_to_render_image(&rgb);
+                let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
                 self.zoom = fit_zoom(rgb.width, rgb.height);
                 self.pan_x = 0.;
                 self.pan_y = 0.;
@@ -493,7 +498,7 @@ impl PreviewView {
                 self.status =
                     PreviewStatus::Ok(format!("已载入 {}×{}", rgb.width, rgb.height).into());
                 self.rgb = Some(Arc::new(rgb));
-                self.replace_tex(tex);
+                self.replace_tiles(tiles);
             }
             Err(err) => {
                 self.status = PreviewStatus::Warn(format!("剪贴板无图片：{err}").into());
@@ -914,11 +919,11 @@ impl Render for PreviewView {
             fh.focus(window, cx);
         }
 
-        let tex_info = self
+        let image_info = self
             .rgb
             .as_ref()
-            .zip(self.tex.as_ref())
-            .map(|(rgb, tex)| (tex.clone(), rgb.width, rgb.height));
+            .filter(|_| !self.tiles.is_empty())
+            .map(|rgb| (rgb.width, rgb.height));
 
         let status_el = match &self.status {
             PreviewStatus::Ok(s) => status_stamp(s.clone(), JADE, JADE_WASH).into_any_element(),
@@ -1201,10 +1206,45 @@ impl Render for PreviewView {
                     cx.notify();
                 }
             }))
-            .when_some(tex_info, |st, (tex, w, h)| {
+            .when_some(image_info, |st, (w, h)| {
                 let dw = w as f32 * self.zoom;
                 let dh = h as f32 * self.zoom;
                 let (draw_x, draw_y) = self.image_draw_origin(w, h);
+                let stage_w = self.stage_geo.width.get();
+                let stage_h = self.stage_geo.height.get();
+                let view_w = if stage_w > 1.0 {
+                    stage_w
+                } else {
+                    PREVIEW_W as f32
+                };
+                let view_h = if stage_h > 1.0 {
+                    stage_h
+                } else {
+                    PREVIEW_H as f32
+                };
+                let visible_tiles: Vec<_> = self
+                    .tiles
+                    .iter()
+                    .filter(|tile| {
+                        tile_intersects_viewport(
+                            (tile.x, tile.y, tile.w, tile.h),
+                            (draw_x, draw_y),
+                            self.zoom,
+                            (view_w, view_h, TILE_OVERSCAN_PX),
+                        )
+                    })
+                    .map(|tile| {
+                        let pad_r = if tile.x + tile.w < w { 0.5 } else { 0.0 };
+                        let pad_b = if tile.y + tile.h < h { 0.5 } else { 0.0 };
+                        div()
+                            .absolute()
+                            .left(px(tile.x as f32 * self.zoom))
+                            .top(px(tile.y as f32 * self.zoom))
+                            .w(px(tile.w as f32 * self.zoom + pad_r))
+                            .h(px(tile.h as f32 * self.zoom + pad_b))
+                            .child(img(tile.tex.clone()).size_full())
+                    })
+                    .collect();
                 st.child(
                     div()
                         .absolute()
@@ -1212,7 +1252,7 @@ impl Render for PreviewView {
                         .top(px(draw_y))
                         .w(px(dw))
                         .h(px(dh))
-                        .child(img(tex).size_full())
+                        .children(visible_tiles)
                         .when_some(self.draft_patch.clone(), |layer, (pr, ptex)| {
                             layer.child(
                                 img(ptex)
@@ -1254,7 +1294,7 @@ impl Render for PreviewView {
                         }),
                 )
             })
-            .when(self.tex.is_none() && !self.loading, |st| {
+            .when(self.tiles.is_empty() && !self.loading, |st| {
                 st.flex().items_center().justify_center().child(
                     div()
                         .font_family(FONT_SERIF)
@@ -1425,6 +1465,25 @@ impl Render for PreviewView {
     }
 }
 
+fn tile_intersects_viewport(
+    tile_rect: (usize, usize, usize, usize),
+    draw_origin: (f32, f32),
+    zoom: f32,
+    viewport: (f32, f32, f32),
+) -> bool {
+    let (tx, ty, tw, th) = tile_rect;
+    let (draw_x, draw_y) = draw_origin;
+    let (view_w, view_h, overscan) = viewport;
+    let left = draw_x + tx as f32 * zoom;
+    let right = left + tw as f32 * zoom;
+    let top = draw_y + ty as f32 * zoom;
+    let bottom = top + th as f32 * zoom;
+    right >= -overscan
+        && left <= view_w + overscan
+        && bottom >= -overscan
+        && top <= view_h + overscan
+}
+
 fn fit_zoom(w: usize, h: usize) -> f32 {
     if w == 0 || h == 0 {
         return 1.0;
@@ -1435,5 +1494,35 @@ fn fit_zoom(w: usize, h: usize) -> f32 {
         (avail_w / w as f32).clamp(0.1, 1.0)
     } else {
         (avail_w / w as f32).min(avail_h / h as f32).clamp(0.1, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tile_intersects_viewport;
+
+    #[test]
+    fn viewport_culling_mounts_only_visible_and_overscan_tiles() {
+        // 1080x10000 竖长图，缩放 1.0，视口 1080x700，顶部对齐。
+        let vp = (1080.0, 700.0, 160.0);
+        assert!(tile_intersects_viewport(
+            (0, 0, 1080, 2048),
+            (0.0, 0.0),
+            1.0,
+            vp
+        ));
+        assert!(!tile_intersects_viewport(
+            (0, 2048, 1080, 2048),
+            (0.0, 0.0),
+            1.0,
+            vp
+        ));
+        // 滚到第二块附近时应提前挂载（overscan=160）。
+        assert!(tile_intersects_viewport(
+            (0, 2048, 1080, 2048),
+            (0.0, -1250.0),
+            1.0,
+            vp
+        ));
     }
 }
