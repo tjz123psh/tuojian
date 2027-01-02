@@ -25,6 +25,7 @@ icon_assets!(
         Grid3x3,
         Hand,
         Highlighter,
+        Keyboard,
         ListOrdered,
         MousePointer2,
         MoveUpRight,

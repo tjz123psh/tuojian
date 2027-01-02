@@ -45,10 +45,11 @@ enum PanelPage {
     Text,
     Longshot,
     Record,
+    Shortcuts,
 }
 
 impl PanelPage {
-    const ALL: [(Self, &'static str, IconName, &'static str, &'static str); 5] = [
+    const ALL: [(Self, &'static str, IconName, &'static str, &'static str); 6] = [
         (
             Self::General,
             "壹",
@@ -66,7 +67,25 @@ impl PanelPage {
             "阈值与诊断",
         ),
         (Self::Record, "伍", IconName::Video, "录屏", "格式与音频"),
+        (
+            Self::Shortcuts,
+            "陆",
+            IconName::Keyboard,
+            "热键",
+            "授权与兼容",
+        ),
     ];
+}
+
+#[derive(Clone, Default)]
+struct ShortcutsSnapshot {
+    loaded: bool,
+    busy: bool,
+    phase: String,
+    message: String,
+    can_configure: bool,
+    bindings: Vec<(String, String)>,
+    niri_legacy: String,
 }
 
 #[derive(Clone)]
@@ -83,6 +102,7 @@ pub fn open_panel_at(initial_tab: Option<&str>, cx: &mut App) {
         Some("text" | "3") => PanelPage::Text,
         Some("longshot" | "4") => PanelPage::Longshot,
         Some("record" | "5") => PanelPage::Record,
+        Some("shortcuts" | "6") => PanelPage::Shortcuts,
         _ => PanelPage::General,
     };
     let app_id = unique_window_id("panel");
@@ -153,6 +173,8 @@ struct PanelView {
     status: Option<StatusTone>,
     probing: bool,
     probed_models: Vec<String>,
+    shortcuts: ShortcutsSnapshot,
+    confirm_niri_install: bool,
     dirty: bool,
     confirm_close: bool,
     _subscriptions: Vec<Subscription>,
@@ -340,6 +362,8 @@ impl PanelView {
             status: None,
             probing: false,
             probed_models: Vec::new(),
+            shortcuts: ShortcutsSnapshot::default(),
+            confirm_niri_install: false,
             dirty: false,
             confirm_close: false,
             _subscriptions: subs,
@@ -685,6 +709,12 @@ impl PanelView {
                                         active,
                                         cx.listener(move |this, _, _, cx| {
                                             this.page = page;
+                                            if page == PanelPage::Shortcuts
+                                                && !this.shortcuts.loaded
+                                                && !this.shortcuts.busy
+                                            {
+                                                this.run_shortcuts_action(None, cx);
+                                            }
                                             cx.notify();
                                         }),
                                     )
@@ -1605,6 +1635,338 @@ impl PanelView {
             ))
     }
 
+    fn locate_helper(name: &str) -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            let sibling = dir.join(name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+        tuojian_core::proc::which(name)
+    }
+
+    fn fetch_shortcuts_snapshot(action: Option<&'static str>) -> ShortcutsSnapshot {
+        let mut snap = ShortcutsSnapshot {
+            loaded: true,
+            ..ShortcutsSnapshot::default()
+        };
+        if let Some(ui) = Self::locate_helper("tuojian-ui") {
+            let cmd = action.unwrap_or("status");
+            let args = ["shortcuts-control", cmd];
+            if let Some(out) =
+                tuojian_core::proc::run(&ui, &args, std::time::Duration::from_secs(5))
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&out.stdout)
+            {
+                snap.phase = val["phase"].as_str().unwrap_or("unknown").to_string();
+                snap.message = val["message"]
+                    .as_str()
+                    .unwrap_or("未返回快捷键授权详情")
+                    .to_string();
+                snap.can_configure = val["can_configure"].as_bool().unwrap_or(false);
+                if let Some(map) = val["bindings"].as_object() {
+                    snap.bindings = map
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                        .collect();
+                }
+            } else {
+                snap.phase = "unavailable".into();
+                snap.message = "无法读取 tuojian-ui 全局快捷键服务".into();
+            }
+        } else {
+            snap.phase = "missing".into();
+            snap.message = "未找到伴生进程 tuojian-ui".into();
+        }
+        if tuojian_core::compositor::detect() == tuojian_core::compositor::Compositor::Niri
+            && let Some(cli) = Self::locate_helper("tuojian")
+            && let Some(out) = tuojian_core::proc::run(
+                &cli,
+                &["shortcuts", "legacy-list"],
+                std::time::Duration::from_secs(4),
+            )
+        {
+            let text = out.stdout.trim();
+            snap.niri_legacy = if text.is_empty() {
+                "未检测到托管的 niri 快捷键块".into()
+            } else {
+                text.to_string()
+            };
+        }
+        snap
+    }
+
+    fn run_shortcuts_action(&mut self, action: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.shortcuts.busy {
+            return;
+        }
+        self.shortcuts.busy = true;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { Self::fetch_shortcuts_snapshot(action) });
+        cx.spawn(async move |this, cx| {
+            let snap = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.shortcuts = snap;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_niri_legacy_cmd(&mut self, sub: &'static str, cx: &mut Context<Self>) {
+        if self.shortcuts.busy {
+            return;
+        }
+        self.confirm_niri_install = false;
+        self.shortcuts.busy = true;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let outcome = Self::locate_helper("tuojian")
+                .and_then(|cli| {
+                    tuojian_core::proc::run(
+                        &cli,
+                        &["shortcuts", sub],
+                        std::time::Duration::from_secs(5),
+                    )
+                })
+                .map(|out| {
+                    if out.success {
+                        Ok(out.stdout.trim().to_string())
+                    } else {
+                        Err(out.stderr.trim().to_string())
+                    }
+                })
+                .unwrap_or_else(|| Err("无法调用 tuojian shortcuts".into()));
+            let snap = Self::fetch_shortcuts_snapshot(None);
+            (outcome, snap)
+        });
+        cx.spawn(async move |this, cx| {
+            let (outcome, snap) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.shortcuts = snap;
+                this.status = Some(match outcome {
+                    Ok(msg) if !msg.is_empty() => StatusTone::Ok(msg.into()),
+                    Ok(_) => StatusTone::Ok("已完成 niri 快捷键操作".into()),
+                    Err(err) if !err.is_empty() => StatusTone::Error(err.into()),
+                    Err(_) => StatusTone::Error("niri 快捷键操作失败".into()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_niri =
+            tuojian_core::compositor::detect() == tuojian_core::compositor::Compositor::Niri;
+        let (phase_label, phase_fg, phase_bg) = match self.shortcuts.phase.as_str() {
+            "active" => ("已生效", JADE, JADE_WASH),
+            "pending" | "authorizing" => ("待授权", OCHRE, OCHRE_WASH),
+            "disabled" | "stopped" => ("未启用", INK_MUTED, PAPER_SPINE),
+            "" => ("未探测", INK_MUTED, PAPER_SPINE),
+            _ => ("异常", CINNABAR, SEAL_WASH),
+        };
+        let status_msg = if self.shortcuts.busy {
+            "正在查询系统快捷键状态…".to_string()
+        } else if self.shortcuts.loaded {
+            self.shortcuts.message.clone()
+        } else {
+            "点击「刷新状态」读取 XDG GlobalShortcuts 授权情况。".to_string()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(page_heading(
+                "热键",
+                "卷陆",
+                "应用全局快捷键通过系统授权启用；桌面配置变更必须显式确认。",
+                "快捷执钥",
+            ))
+            .child(wusilan_sheet(
+                "系统全局快捷键（XDG GlobalShortcuts）",
+                "系统授权",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(status_stamp(phase_label, phase_fg, phase_bg))
+                            .child(
+                                div()
+                                    .font_family(FONT_SERIF)
+                                    .text_size(px(12.5))
+                                    .text_color(c(INK_SECONDARY))
+                                    .child(status_msg),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(carved_button(
+                                "sc-refresh",
+                                "刷新状态",
+                                SlipButtonKind::PaperSecondary,
+                                cx.listener(|this, _, _, cx| this.run_shortcuts_action(None, cx)),
+                            ))
+                            .child(carved_button(
+                                "sc-enable",
+                                "启用并申请授权",
+                                SlipButtonKind::SealPrimary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.run_shortcuts_action(Some("enable"), cx)
+                                }),
+                            ))
+                            .child(carved_button(
+                                "sc-disable",
+                                "停用",
+                                SlipButtonKind::GhostInk,
+                                cx.listener(|this, _, _, cx| {
+                                    this.run_shortcuts_action(Some("disable"), cx)
+                                }),
+                            ))
+                            .when(self.shortcuts.can_configure, |row| {
+                                row.child(carved_button(
+                                    "sc-config",
+                                    "打开系统配置",
+                                    SlipButtonKind::PaperSecondary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.run_shortcuts_action(Some("configure"), cx)
+                                    }),
+                                ))
+                            }),
+                    )
+                    .when(!self.shortcuts.bindings.is_empty(), |card| {
+                        card.child(ink_hairline()).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .children(self.shortcuts.bindings.iter().map(|(id, chord)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .font_family(FONT_SERIF)
+                                                .text_size(px(12.))
+                                                .text_color(c(INK_SECONDARY))
+                                                .child(id.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(12.))
+                                                .text_color(c(INK_PRIMARY))
+                                                .child(chord.clone()),
+                                        )
+                                })),
+                        )
+                    }),
+            ))
+            .when(is_niri, |col| {
+                col.child(wusilan_sheet(
+                    "niri 兼容绑定（仅显式确认后写入）",
+                    "手动确认",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.5))
+                                .text_color(c(INK_SECONDARY))
+                                .child(if self.shortcuts.niri_legacy.is_empty() {
+                                    "点击「刷新状态」只读查看当前 config.kdl 中的托管绑定。"
+                                        .to_string()
+                                } else {
+                                    self.shortcuts.niri_legacy.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(carved_button(
+                                    "sc-niri-ask",
+                                    "写入 niri 托管块…",
+                                    SlipButtonKind::PaperSecondary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.confirm_niri_install = true;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(carved_button(
+                                    "sc-niri-remove",
+                                    "移除托管块",
+                                    SlipButtonKind::GhostInk,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.run_niri_legacy_cmd("remove", cx)
+                                    }),
+                                )),
+                        )
+                        .when(self.confirm_niri_install, |card| {
+                            card.child(
+                                div()
+                                    .rounded(px(2.))
+                                    .bg(c(SEAL_WASH))
+                                    .border_1()
+                                    .border_color(c(CINNABAR))
+                                    .p(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .font_family(FONT_SERIF)
+                                            .text_size(px(12.))
+                                            .text_color(c(CINNABAR))
+                                            .child("将自动备份 config.kdl 后写入托管快捷键块并校验，确认写入？"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(carved_button(
+                                                "sc-niri-cancel",
+                                                "取消",
+                                                SlipButtonKind::GhostInk,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.confirm_niri_install = false;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(carved_button(
+                                                "sc-niri-confirm",
+                                                "确认写入",
+                                                SlipButtonKind::SealPrimary,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.run_niri_legacy_cmd("install", cx)
+                                                }),
+                                            )),
+                                    ),
+                            )
+                        }),
+                ))
+            })
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.confirm_close {
             return div()
@@ -1745,6 +2107,7 @@ impl Render for PanelView {
                                 self.render_longshot(window, cx).into_any_element()
                             }
                             PanelPage::Record => self.render_record(window, cx).into_any_element(),
+                            PanelPage::Shortcuts => self.render_shortcuts(cx).into_any_element(),
                         }),
                 ),
             )
@@ -1805,6 +2168,14 @@ impl Render for PanelView {
                 }
                 "5" if ctrl => {
                     this.page = PanelPage::Record;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "6" if ctrl => {
+                    this.page = PanelPage::Shortcuts;
+                    if !this.shortcuts.loaded && !this.shortcuts.busy {
+                        this.run_shortcuts_action(None, cx);
+                    }
                     cx.notify();
                     cx.stop_propagation();
                 }
