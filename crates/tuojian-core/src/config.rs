@@ -59,6 +59,51 @@ pub const RECORD_AUDIO_MODES: &[&str] = &[
 ];
 pub const DEFAULT_RECORD_FILENAME_TEMPLATE: &str = "rec-{date}_{time}-{kind}";
 
+/// Single source of truth for `gpu-screen-recorder` codec × container compatibility.
+/// WebM strictly accepts VP9/AV1 (not H.264/HEVC).
+pub fn is_codec_supported_in_container(codec: &str, container: &str) -> bool {
+    match container.trim() {
+        "webm" => matches!(codec.trim(), "vp9" | "av1"),
+        _ => matches!(codec.trim(), "h264" | "hevc" | "av1" | "vp9"),
+    }
+}
+
+pub fn default_codec_for_container(container: &str) -> &'static str {
+    match container.trim() {
+        "webm" => "vp9",
+        _ => "h264",
+    }
+}
+
+pub fn validate_codec_container(codec: &str, container: &str) -> Result<(), String> {
+    if is_codec_supported_in_container(codec, container) {
+        Ok(())
+    } else {
+        Err(format!(
+            "封装格式 {} 不支持编码 {}；请改用 VP9 / AV1 或切换至 MP4 / MKV",
+            container.to_ascii_uppercase(),
+            codec.to_ascii_uppercase(),
+        ))
+    }
+}
+
+/// Validate `[record].output_dir`: empty means `~/Videos/录屏`; otherwise must be
+/// an absolute path or start with `~/`, without NUL/control characters.
+pub fn validate_record_output_dir(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 4096 || trimmed.chars().any(|c| c.is_control()) {
+        return Err("录屏保存目录含无效控制字符或过长".into());
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with("~/") {
+        Ok(())
+    } else {
+        Err("录屏保存目录须为绝对路径或以 ~/ 开头，或留空使用 ~/Videos/录屏".into())
+    }
+}
+
 /// Shared HTTP endpoint for both translation and API OCR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiConfig {
@@ -657,7 +702,10 @@ impl Config {
         }
 
         if let Some(v) = string_value(&raw.record.output_dir) {
-            cfg.record.output_dir = v.trim().to_string();
+            let trimmed = v.trim();
+            if validate_record_output_dir(trimmed).is_ok() {
+                cfg.record.output_dir = trimmed.to_string();
+            }
         }
         if let Some(v) = string_value(&raw.record.filename_template) {
             let trimmed = v.trim();
@@ -684,6 +732,9 @@ impl Config {
         }
         if let Some(v) = boolean(&raw.record.cursor) {
             cfg.record.cursor = v;
+        }
+        if !is_codec_supported_in_container(&cfg.record.codec, &cfg.record.container) {
+            cfg.record.codec = default_codec_for_container(&cfg.record.container).into();
         }
         cfg
     }
@@ -1242,5 +1293,25 @@ mod tests {
             fallback.record.filename_template,
             DEFAULT_RECORD_FILENAME_TEMPLATE
         );
+    }
+
+    #[test]
+    fn record_codec_container_matrix_and_output_dir_are_enforced() {
+        assert!(is_codec_supported_in_container("h264", "mp4"));
+        assert!(is_codec_supported_in_container("vp9", "webm"));
+        assert!(!is_codec_supported_in_container("h264", "webm"));
+        assert!(!is_codec_supported_in_container("hevc", "webm"));
+        assert!(validate_codec_container("h264", "webm").is_err());
+
+        let coerced = Config::from_toml_str("[record]\ncodec = \"h264\"\ncontainer = \"webm\"\n");
+        assert_eq!(coerced.record.container, "webm");
+        assert_eq!(coerced.record.codec, "vp9");
+
+        assert!(validate_record_output_dir("").is_ok());
+        assert!(validate_record_output_dir("/tmp/rec").is_ok());
+        assert!(validate_record_output_dir("~/Videos/录屏").is_ok());
+        assert!(validate_record_output_dir("relative/dir").is_err());
+        let rel = Config::from_toml_str("[record]\noutput_dir = \"relative/dir\"\n");
+        assert!(rel.record.output_dir.is_empty());
     }
 }

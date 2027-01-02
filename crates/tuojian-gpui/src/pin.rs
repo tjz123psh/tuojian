@@ -31,6 +31,7 @@ pub fn open_pin_image_handoff(
     let app_id_owned = app_id.clone();
     let title_owned = title.clone();
     let task = cx.open_window(options, move |window, cx| {
+        window.set_window_title(&title_owned);
         // 仅作未配置 open-floating 规则的合成器兜底；传 0,0 避免覆盖用户滚轮缩放后的尺寸。
         float_self_soon(app_id_owned, title_owned, 0, 0);
         cx.new(|cx| PinView::new(image, window, cx))

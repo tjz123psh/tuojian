@@ -217,12 +217,16 @@ fn compositor_check() -> Check {
 }
 
 fn capture_backend_check() -> Check {
-    if compositor::detect() == Compositor::Kde {
+    capture_backend_check_for(compositor::detect())
+}
+
+fn capture_backend_check_for(found: Compositor) -> Check {
+    if found == Compositor::Kde {
         check(
             "grim",
             "屏幕捕获",
-            Level::Ok,
-            "KWin ScreenShot2（KDE Plasma）",
+            Level::Warning,
+            "当前 GPUI 版暂未接入 KWin ScreenShot2（区域与长截图暂不可用，待后续接入并实测）",
         )
     } else {
         required_binary("grim", "屏幕捕获", "grim")
@@ -935,5 +939,12 @@ mod tests {
             support_report_with_service(&config, &report, &local, &synthetic_running(None));
         assert_eq!(legacy["service"]["ready"], true);
         assert_eq!(legacy["service"]["reason"], "development-legacy-compatible");
+    }
+
+    #[test]
+    fn capture_backend_check_warns_honestly_on_kde() {
+        let result = capture_backend_check_for(Compositor::Kde);
+        assert_eq!(result.level, Level::Warning);
+        assert!(result.detail.contains("暂未接入 KWin ScreenShot2"));
     }
 }

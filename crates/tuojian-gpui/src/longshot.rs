@@ -431,7 +431,7 @@ pub fn open_longshot(
             })
     });
     let app_id = unique_window_id("longshot");
-    let title = "拓笺 · 长卷摄录".to_string();
+    let title = format!("拓笺 · 长卷摄录 [{app_id}]");
     let shared = Arc::new(SharedSession::new());
     let start_delay = if close_after.is_some() {
         HANDOFF_START_DELAY
@@ -584,6 +584,7 @@ fn open_longshot_floating_fallback(
         cx,
     );
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         crate::window_chrome::float_self_soon(
             app_id.clone(),
             title.clone(),
@@ -787,47 +788,51 @@ impl LongshotView {
                     Some(res.warnings.join("；"))
                 };
                 let p = prefs::load();
-                let mut parts = Vec::new();
                 let do_save = self.output.should_save(p.save);
                 let do_copy = self.output.should_copy(p.copy);
-                if do_save {
-                    match io::save_image(&image, "tuojian-long") {
-                        Ok(path) => {
-                            let name = path
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            parts.push(format!("已保存 {name}"));
-                        }
-                        Err(err) => {
-                            crate::preview::open_preview_image_with_notice(
-                                image,
-                                "长卷截图".into(),
-                                Some(format!("落盘失败（已保留在查看器）：{err}")),
-                                Some(window.window_handle()),
-                                cx,
-                            );
-                            return;
-                        }
+                let handle = window.window_handle();
+                let frames_used = res.frames_used;
+                let image_bg = Arc::clone(&image);
+                self.stats.finalizing = true;
+                cx.notify();
+
+                let io_task = cx.background_executor().spawn(async move {
+                    let mut notes = Vec::new();
+                    let mut save_failed = false;
+                    if do_save && let Err(err) = io::save_image(&image_bg, "tuojian-long") {
+                        save_failed = true;
+                        notes.push(format!("落盘失败（已保留在查看器）：{err}"));
                     }
-                }
-                if do_copy {
-                    match io::copy_image(&image) {
-                        Ok(()) => parts.push("已复制".into()),
-                        Err(err) => {
-                            parts.push(format!("复制失败：{err}"));
-                        }
+                    if !save_failed
+                        && do_copy
+                        && let Err(err) = io::copy_image(&image_bg)
+                    {
+                        notes.push(format!("复制失败：{err}"));
                     }
-                }
-                // 与旧版长截图行为一致：完成后始终在「展卷」预览窗打开，方便立即审阅、识字、钉图或处理告警。
-                let _ = (p.always_preview, parts);
-                crate::preview::open_preview_image_with_notice(
-                    image,
-                    format!("长卷截图 · {} 帧", res.frames_used),
-                    warning,
-                    Some(window.window_handle()),
-                    cx,
-                );
+                    (save_failed, notes)
+                });
+                cx.spawn(async move |_, cx| {
+                    let (save_failed, mut notes) = io_task.await;
+                    if let Some(w) = warning {
+                        notes.push(w);
+                    }
+                    let notice = (!notes.is_empty()).then(|| notes.join("；"));
+                    let label = if save_failed {
+                        "长卷截图".into()
+                    } else {
+                        format!("长卷截图 · {frames_used} 帧")
+                    };
+                    cx.update(|cx| {
+                        crate::preview::open_preview_image_with_notice(
+                            image,
+                            label,
+                            notice,
+                            Some(handle),
+                            cx,
+                        );
+                    });
+                })
+                .detach();
             }
             Err(err) => {
                 crate::runtime::arm_finish_signal(false);

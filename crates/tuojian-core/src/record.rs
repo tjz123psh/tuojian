@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{
     DEFAULT_RECORD_FILENAME_TEMPLATE, RECORD_AUDIO_BOTH, RECORD_AUDIO_MIC, RECORD_AUDIO_OFF,
-    RECORD_AUDIO_SYSTEM, RecordConfig,
+    RECORD_AUDIO_SYSTEM, RecordConfig, validate_codec_container,
 };
 use crate::geom::Rect;
 use crate::{prefs, proc};
@@ -137,13 +137,14 @@ pub fn next_output_path(
     if !base.exists() {
         return base;
     }
-    for idx in 2..=99 {
+    for idx in 2..=9999 {
         let candidate = dir.join(format!("{stem}-{idx}.{ext}"));
         if !candidate.exists() {
             return candidate;
         }
     }
-    base
+    let uniq = format!("{}-{}", now.timestamp_subsec_micros(), std::process::id());
+    dir.join(format!("{stem}-{uniq}.{ext}"))
 }
 
 /// Pure argument builder for `gpu-screen-recorder`.
@@ -164,6 +165,7 @@ pub fn build_gsr_args(
         "vp9" => "vp9",
         _ => "h264",
     };
+    validate_codec_container(codec, container)?;
     let quality = match cfg.quality.as_str() {
         "medium" | "high" | "very_high" | "ultra" => cfg.quality.as_str(),
         _ => "very_high",
@@ -321,10 +323,15 @@ impl RecordSession {
             Ok(Some(status)) => {
                 self.exited = true;
                 let msg = sanitize_stderr(&self.stderr_tail);
-                Some(if msg.is_empty() {
+                let tail_note = cleanup_abnormal_exit_file(&self.output_path);
+                let base = if msg.is_empty() {
                     format!("录屏进程意外退出（{status}）")
                 } else {
                     format!("录屏中断：{msg}")
+                };
+                Some(match tail_note {
+                    Some(note) => format!("{base}；{note}"),
+                    None => base,
                 })
             }
             Ok(None) | Err(_) => None,
@@ -406,6 +413,25 @@ fn remove_partial_file(path: &Path) {
         && !meta.file_type().is_symlink()
     {
         let _ = fs::remove_file(path);
+    }
+}
+
+/// Remove empty or header-only (<64 KiB) partial output after an unexpected exit,
+/// while preserving larger footage so long recordings are not silently discarded.
+fn cleanup_abnormal_exit_file(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    if meta.len() < 64 * 1024 {
+        let _ = fs::remove_file(path);
+        Some("已清理不完整的半成品文件".into())
+    } else {
+        Some(format!(
+            "已保留部分录制文件（{}）：{}",
+            format_bytes(meta.len()),
+            path.display()
+        ))
     }
 }
 
@@ -537,5 +563,44 @@ mod tests {
         assert!(preview_filename_template("bad/path", "mp4").is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abnormal_exit_cleans_tiny_partial_and_keeps_large_file() {
+        let dir = std::env::temp_dir().join(format!("tuojian-rec-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let tiny = dir.join("tiny.mp4");
+        fs::write(&tiny, vec![0u8; 1024]).unwrap();
+        let note_tiny = cleanup_abnormal_exit_file(&tiny).unwrap();
+        assert!(!tiny.exists());
+        assert!(note_tiny.contains("已清理"));
+
+        let large = dir.join("large.mp4");
+        fs::write(&large, vec![0u8; 70 * 1024]).unwrap();
+        let note_large = cleanup_abnormal_exit_file(&large).unwrap();
+        assert!(large.exists());
+        assert!(note_large.contains("已保留"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_gsr_args_rejects_incompatible_webm_codec() {
+        let cfg = RecordConfig {
+            codec: "h264".into(),
+            container: "webm".into(),
+            ..RecordConfig::default()
+        };
+        assert!(
+            build_gsr_args(
+                &cfg,
+                RecordTarget::Fullscreen,
+                AudioMode::System,
+                Path::new("/tmp/a.webm")
+            )
+            .is_err()
+        );
     }
 }

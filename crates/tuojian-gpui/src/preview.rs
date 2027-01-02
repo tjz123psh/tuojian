@@ -48,9 +48,10 @@ enum PreviewStatus {
 
 pub fn open_preview_path(path: PathBuf, cx: &mut App) {
     let app_id = unique_window_id("preview");
-    let title = "拓笺 · 展卷".to_string();
+    let title = format!("拓笺 · 展卷 [{app_id}]");
     let options = floating_options(app_id.clone(), PREVIEW_W, PREVIEW_H, false, true, cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         float_self_soon(app_id, title, PREVIEW_W, PREVIEW_H);
         cx.new(|cx| PreviewView::from_path(path, window, cx))
     })
@@ -70,9 +71,10 @@ pub fn open_preview_image_with_notice(
     cx: &mut App,
 ) {
     let app_id = unique_window_id("preview");
-    let title = "拓笺 · 展卷".to_string();
+    let title = format!("拓笺 · 展卷 [{app_id}]");
     let options = floating_options(app_id.clone(), PREVIEW_W, PREVIEW_H, false, true, cx);
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         float_self_soon(app_id, title, PREVIEW_W, PREVIEW_H);
         cx.new(|cx| PreviewView::from_rgb_with_notice(image, label, notice, window, cx))
     });
@@ -81,9 +83,10 @@ pub fn open_preview_image_with_notice(
 
 pub fn open_preview_empty(cx: &mut App) {
     let app_id = unique_window_id("preview");
-    let title = "拓笺 · 展卷".to_string();
+    let title = format!("拓笺 · 展卷 [{app_id}]");
     let options = floating_options(app_id.clone(), PREVIEW_W, PREVIEW_H, false, true, cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         float_self_soon(app_id, title, PREVIEW_W, PREVIEW_H);
         cx.new(|cx| PreviewView::empty(window, cx))
     })
@@ -115,6 +118,7 @@ struct PreviewView {
     tex: Option<Arc<RenderImage>>,
     stale_images: Vec<Arc<RenderImage>>,
     loading: bool,
+    busy: bool,
     zoom: f32,
     pan_x: f32,
     pan_y: f32,
@@ -163,6 +167,7 @@ impl PreviewView {
             tex: None,
             stale_images: Vec::new(),
             loading: false,
+            busy: false,
             zoom: 1.0,
             pan_x: 0.,
             pan_y: 0.,
@@ -428,6 +433,20 @@ impl PreviewView {
         let oy = self.stage_geo.origin_y.get();
         let ix = (f32::from(pos.x) - ox - dx) / self.zoom.max(0.01);
         let iy = (f32::from(pos.y) - oy - dy) / self.zoom.max(0.01);
+        if ix < 0.0 || iy < 0.0 || ix >= rgb.width as f32 || iy >= rgb.height as f32 {
+            None
+        } else {
+            Some((ix, iy))
+        }
+    }
+
+    fn screen_to_image_clamped(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
+        let rgb = self.rgb.as_ref()?;
+        let (dx, dy) = self.image_draw_origin(rgb.width, rgb.height);
+        let ox = self.stage_geo.origin_x.get();
+        let oy = self.stage_geo.origin_y.get();
+        let ix = (f32::from(pos.x) - ox - dx) / self.zoom.max(0.01);
+        let iy = (f32::from(pos.y) - oy - dy) / self.zoom.max(0.01);
         Some((
             ix.clamp(0.0, rgb.width.saturating_sub(1) as f32),
             iy.clamp(0.0, rgb.height.saturating_sub(1) as f32),
@@ -484,33 +503,63 @@ impl PreviewView {
     }
 
     fn copy_full(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some(img) = self.exported_image() else {
             return;
         };
-        match io::copy_image(&img) {
-            Ok(()) => self.status = PreviewStatus::Ok("已复制全图至剪贴板".into()),
-            Err(err) => self.status = PreviewStatus::Error(format!("复制失败：{err}").into()),
-        }
+        self.busy = true;
+        self.status = PreviewStatus::Info("正在复制至剪贴板…".into());
         cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { io::copy_image(&img).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.status = match result {
+                    Ok(()) => PreviewStatus::Ok("已复制全图至剪贴板".into()),
+                    Err(err) => PreviewStatus::Error(format!("复制失败：{err}").into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn save_full(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some(img) = self.exported_image() else {
             return;
         };
-        match io::save_image(&img, "tuojian") {
-            Ok(path) => {
-                let name = path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                self.status = PreviewStatus::Ok(format!("已保存：{name}").into());
-            }
-            Err(err) => {
-                self.status = PreviewStatus::Error(format!("保存失败：{err}").into());
-            }
-        }
+        self.busy = true;
+        self.status = PreviewStatus::Info("正在落盘保存…".into());
         cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { io::save_image(&img, "tuojian").map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.status = match result {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        PreviewStatus::Ok(format!("已保存：{name}").into())
+                    }
+                    Err(err) => PreviewStatus::Error(format!("保存失败：{err}").into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_edit_bars(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1010,8 +1059,30 @@ impl Render for PreviewView {
                     ScrollDelta::Pixels(p) => (f32::from(p.x) / 36.0, f32::from(p.y) / 36.0),
                 };
                 if ev.modifiers.control {
+                    let old_zoom = this.zoom.max(0.01);
                     let factor = if dy > 0. { 1.12 } else { 0.89 };
-                    this.zoom = (this.zoom * factor).clamp(0.05, 6.0);
+                    let new_zoom = (old_zoom * factor).clamp(0.05, 6.0);
+                    if let Some(rgb) = &this.rgb {
+                        // 锚定鼠标指针下方像素：缩放前后该像素在视口内保持不动。
+                        let stage_w = this.stage_geo.width.get();
+                        let stage_h = this.stage_geo.height.get();
+                        let ox = this.stage_geo.origin_x.get();
+                        let oy = this.stage_geo.origin_y.get();
+                        let px_in_stage = f32::from(ev.position.x) - ox;
+                        let py_in_stage = f32::from(ev.position.y) - oy;
+                        let (old_dx, old_dy) = this.image_draw_origin(rgb.width, rgb.height);
+                        let img_x = (px_in_stage - old_dx) / old_zoom;
+                        let img_y = (py_in_stage - old_dy) / old_zoom;
+                        let new_base_x = ((stage_w - rgb.width as f32 * new_zoom) * 0.5).max(16.0);
+                        let new_base_y = if rgb.height > rgb.width * 2 {
+                            16.0
+                        } else {
+                            ((stage_h - rgb.height as f32 * new_zoom) * 0.5).max(16.0)
+                        };
+                        this.pan_x = px_in_stage - img_x * new_zoom - new_base_x;
+                        this.pan_y = py_in_stage - img_y * new_zoom - new_base_y;
+                    }
+                    this.zoom = new_zoom;
                 } else if ev.modifiers.shift {
                     this.pan_x += dy * 48.0;
                 } else {
@@ -1112,7 +1183,7 @@ impl Render for PreviewView {
                     return;
                 }
                 if let Some(start) = this.draft_start
-                    && let Some(pos) = this.screen_to_image(ev.position)
+                    && let Some(pos) = this.screen_to_image_clamped(ev.position)
                 {
                     let end = if ev.modifiers.shift && matches!(this.tool, Tool::Line | Tool::Arrow)
                     {

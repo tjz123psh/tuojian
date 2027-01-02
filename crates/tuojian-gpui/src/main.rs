@@ -144,6 +144,12 @@ fn parse_args() -> LaunchMode {
                             _ => None,
                         });
                     }
+                    "--cancel" => {
+                        eprintln!(
+                            "[tuojian-gpui] 未检测到运行中的录屏会话，无法通过 --cancel 启动新录屏"
+                        );
+                        std::process::exit(2);
+                    }
                     // 兼容旧参数：当前已默认无控制笺立即开录
                     "--immediate" => {}
                     _ => {}

@@ -85,7 +85,7 @@ enum Command {
     Tray,
     /// 打开截图工作台与偏好设置
     Panel,
-    /// 浏览 PNG 图片，支持长图滚动、缩放、复制与另存为
+    /// 浏览 PNG 图片，支持长图滚动、缩放、复制与落盘
     Preview { path: String },
     /// 查看、重新打开或明确清理未完成交接的图片
     Recover {
@@ -414,6 +414,10 @@ fn capture(action: Action, output: &OutputFlags, internal: &[String]) -> anyhow:
                 return Ok(2);
             }
             Routed::Unavailable => {
+                if action == Action::Record && internal.iter().any(|a| a == "--cancel") {
+                    eprintln!("[tuojian] 未检测到运行中的录屏服务，无法取消当前录屏");
+                    return Ok(2);
+                }
                 let (_, message) = service_fallback_notice(action);
                 eprintln!("[tuojian] {message}");
                 // Do not create a desktop notification before capture: both grim
@@ -422,6 +426,11 @@ fn capture(action: Action, output: &OutputFlags, internal: &[String]) -> anyhow:
                 // panel can be shown, the UI fails before sampling instead.
             }
         }
+    }
+
+    if action == Action::Record && internal.iter().any(|a| a == "--cancel") {
+        eprintln!("[tuojian] 未检测到运行中的录屏服务，无法取消当前录屏");
+        return Ok(2);
     }
 
     let mut args = vec![action.as_str().to_string()];
@@ -437,7 +446,7 @@ fn service_fallback_notice(action: Action) -> (&'static str, &'static str) {
         ),
         Action::Record => (
             "Tuojian 服务未启动",
-            "已直接打开录屏控制笺；再次按快捷键无法停止，请使用控制笺的“停止录屏”按钮",
+            "已直接开始录屏（无控制笺）；控制服务未启动，请使用系统托盘或结束 gpu-screen-recorder 进程停止",
         ),
         Action::Region | Action::PinLast => (
             "Tuojian 服务未启动",

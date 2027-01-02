@@ -2,6 +2,12 @@
 
 All notable changes to tuojian (formerly vellum) are documented here. The Rust rewrite starts a new version series rather than continuing the retired Python implementation's releases.
 
+## [Unreleased]
+
+### Changed
+- Report KDE capture honestly as `Warning` in `tuojian doctor` and update `README.md` / `docs/USAGE.md` to reflect that `0.4.x` GPUI has not yet re-integrated `KWin ScreenShot2` (historical KDE verification notes below apply to retired `0.3.x` GTK4 releases).
+- Update `docs/USAGE.md` to clarify the GPUI workbench does not currently include an in-app shortcuts page (`tuojian shortcuts enable/status` remains available).
+
 ## [0.4.0] - 2026-12-31
 
 > 项目与仓库自本版本起由 `vellum` / `tjz123psh/-Screenshot-Tool` 全量更名为 **`tuojian`（拓笺）** / `tjz123psh/tuojian`（crate、二进制、systemd 单元、DBus/桌面 ID、XDG 配置/状态路径与 `TUOJIAN_*` 环境变量同步迁移）。

@@ -5,6 +5,7 @@
 //! our own type (rather than `image::RgbImage` everywhere) keeps the hot paths
 //! free of generic indirection and makes row slicing explicit.
 
+use crate::image_limits::VIEWER_LIMITS;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -146,7 +147,25 @@ impl Rgb8 {
     }
 
     pub fn from_encoded(data: &[u8]) -> Result<Self, String> {
-        let decoded = image::load_from_memory(data).map_err(|e| e.to_string())?;
+        // Bound decoder allocation before allocating pixels (compressed file size alone
+        // cannot guard against high-resolution decompression bombs).
+        let reader = image::ImageReader::new(Cursor::new(data))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?;
+        let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
+        VIEWER_LIMITS
+            .check(width as usize, height as usize, 4)
+            .map_err(|e| e.to_string())?;
+
+        let mut reader = image::ImageReader::new(Cursor::new(data))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(VIEWER_LIMITS.max_width as u32);
+        limits.max_image_height = Some(VIEWER_LIMITS.max_height.min(u32::MAX as usize) as u32);
+        limits.max_alloc = Some(VIEWER_LIMITS.max_bytes as u64);
+        reader.limits(limits);
+        let decoded = reader.decode().map_err(|e| e.to_string())?;
         Ok(Self::from_dynamic_on_white(decoded))
     }
 
@@ -347,5 +366,20 @@ mod tests {
             read_encoded_file_bytes(FailingReader, 8).unwrap_err(),
             "无法读取图片文件"
         );
+    }
+
+    #[test]
+    fn from_encoded_rejects_dimensions_exceeding_viewer_limits() {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&16_385u32.to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        out.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        assert!(Rgb8::from_encoded(&out).is_err());
     }
 }

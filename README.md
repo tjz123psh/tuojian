@@ -39,7 +39,7 @@ tuojian doctor              # 环境诊断
 
 ## 系统要求
 
-- Arch Linux x86_64、Wayland（单屏实测于 niri `1920×1080`；多屏与 HDR 待复测）。
+- Arch Linux x86_64、Wayland（目前仅单屏 niri `1920×1080 scale=1` 实测；**KDE `KWin ScreenShot2` 捕获在 0.4.x GPUI 中暂未接入**，HiDPI 缩放、多屏与 HDR 亦待后续适配/复测）。
 - 运行库：`glib2`、`wayland`、`libxkbcommon`、`libxkbcommon-x11`、`fontconfig`、`freetype2`、`vulkan-icd-loader`。
 - 工具：`wl-clipboard`、`libnotify`、`grim`（wlroots）、`tesseract`（含 `eng` / `chi_sim`）；可选 `gpu-screen-recorder`（录屏）。
 

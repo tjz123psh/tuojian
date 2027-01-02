@@ -54,9 +54,10 @@ fn open_result_inner(
     cx: &mut App,
 ) {
     let app_id = unique_window_id("result");
-    let title = "拓笺 · 识译笺".to_string();
+    let title = format!("拓笺 · 识译笺 [{app_id}]");
     let options = floating_options(app_id.clone(), RESULT_W, RESULT_H, false, true, cx);
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         float_self_soon(app_id, title, RESULT_W, RESULT_H);
         cx.new(|cx| {
             ResultView::new(

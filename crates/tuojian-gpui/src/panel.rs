@@ -28,7 +28,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tuojian_core::config::{
     DEFAULT_RECORD_FILENAME_TEMPLATE, OCR_ENGINE_API, OCR_ENGINE_BUILTIN, RECORD_AUDIO_MODES,
-    RECORD_CODECS, RECORD_CONTAINERS, RECORD_QUALITIES,
+    RECORD_CODECS, RECORD_CONTAINERS, RECORD_QUALITIES, default_codec_for_container,
+    is_codec_supported_in_container, validate_codec_container, validate_record_output_dir,
 };
 use tuojian_core::prefs::Preferences;
 use tuojian_core::{Config, autostart, io, paths, platform, prefs, record};
@@ -84,9 +85,10 @@ pub fn open_panel_at(initial_tab: Option<&str>, cx: &mut App) {
         _ => PanelPage::General,
     };
     let app_id = unique_window_id("panel");
-    let title = "拓笺 · Tuojian 工作台".to_string();
+    let title = format!("拓笺 · Tuojian 工作台 [{app_id}]");
     let options = floating_options(app_id.clone(), PANEL_W, PANEL_H, false, true, cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
         float_self_soon(app_id, title, PANEL_W, PANEL_H);
         cx.new(|cx| {
             let mut view = PanelView::new(window, cx);
@@ -148,6 +150,7 @@ struct PanelView {
     probing: bool,
     probed_models: Vec<String>,
     dirty: bool,
+    confirm_close: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -331,6 +334,7 @@ impl PanelView {
             probing: false,
             probed_models: Vec::new(),
             dirty: false,
+            confirm_close: false,
             _subscriptions: subs,
         }
     }
@@ -376,7 +380,9 @@ impl PanelView {
             0.5..=60.0,
         )?;
 
-        cfg.record.output_dir = self.rec_output_dir.read(cx).value().trim().to_string();
+        let rec_dir = self.rec_output_dir.read(cx).value().trim().to_string();
+        validate_record_output_dir(&rec_dir)?;
+        cfg.record.output_dir = rec_dir;
         let rec_tpl = self
             .rec_filename_template
             .read(cx)
@@ -392,6 +398,7 @@ impl PanelView {
             RECORD_QUALITIES[self.rec_quality_idx.min(RECORD_QUALITIES.len() - 1)].into();
         cfg.record.container =
             RECORD_CONTAINERS[self.rec_container_idx.min(RECORD_CONTAINERS.len() - 1)].into();
+        validate_codec_container(&cfg.record.codec, &cfg.record.container)?;
         cfg.record.audio =
             RECORD_AUDIO_MODES[self.rec_audio_idx.min(RECORD_AUDIO_MODES.len() - 1)].into();
         cfg.record.cursor = self.rec_cursor;
@@ -408,20 +415,20 @@ impl PanelView {
         }
     }
 
-    fn save_all(&mut self, cx: &mut Context<Self>) {
+    fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
         let cfg = match self.collect_config(cx) {
             Ok(v) => v,
             Err(msg) => {
                 self.status = Some(StatusTone::Error(msg.into()));
                 cx.notify();
-                return;
+                return false;
             }
         };
         let edited_prefs = self.collect_prefs(cx);
         if let Err(err) = edited_prefs.check_output_directory() {
             self.status = Some(StatusTone::Error(format!("输出设置无效：{err}").into()));
             cx.notify();
-            return;
+            return false;
         }
         let (merged_cfg, merged_prefs) =
             match cfg.save_settings(&self.base_cfg, &self.base_prefs, &edited_prefs) {
@@ -429,7 +436,7 @@ impl PanelView {
                 Err(err) => {
                     self.status = Some(StatusTone::Error(format!("保存失败：{err}").into()));
                     cx.notify();
-                    return;
+                    return false;
                 }
             };
 
@@ -446,11 +453,12 @@ impl PanelView {
                     self.base_cfg = merged_cfg;
                     self.base_prefs = merged_prefs;
                     self.dirty = false;
+                    self.confirm_close = false;
                     self.status = Some(StatusTone::Warn(
                         format!("设置已落盘，但自启偏好未保存：{err}").into(),
                     ));
                     cx.notify();
-                    return;
+                    return true;
                 }
             }
         }
@@ -458,8 +466,19 @@ impl PanelView {
         self.base_cfg = merged_cfg;
         self.base_prefs = merged_prefs;
         self.dirty = false;
+        self.confirm_close = false;
         self.status = Some(StatusTone::Ok(format!("已落盘保存{autostart_note}").into()));
         cx.notify();
+        true
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty {
+            self.confirm_close = true;
+            cx.notify();
+        } else {
+            window.remove_window();
+        }
     }
 
     fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +550,7 @@ impl PanelView {
         });
 
         self.dirty = false;
+        self.confirm_close = false;
         self.status = Some(StatusTone::Info("已复原至当前落盘配置".into()));
         cx.notify();
     }
@@ -1377,7 +1397,18 @@ impl PanelView {
                             "rec-codec",
                             &["H.264", "HEVC", "AV1", "VP9"],
                             self.rec_codec_idx,
-                            cx.listener(|this, idx, _, cx| {
+                            cx.listener(|this, idx: &usize, _, cx| {
+                                let chosen_codec =
+                                    RECORD_CODECS[(*idx).min(RECORD_CODECS.len() - 1)];
+                                let cur_container = RECORD_CONTAINERS
+                                    [this.rec_container_idx.min(RECORD_CONTAINERS.len() - 1)];
+                                if let Err(msg) =
+                                    validate_codec_container(chosen_codec, cur_container)
+                                {
+                                    this.status = Some(StatusTone::Warn(msg.into()));
+                                    cx.notify();
+                                    return;
+                                }
                                 this.rec_codec_idx = *idx;
                                 this.dirty = true;
                                 cx.notify();
@@ -1402,13 +1433,30 @@ impl PanelView {
                     .child(ink_hairline())
                     .child(ruled_row(
                         "封装格式",
-                        "MP4 兼容性最好；MKV 更耐意外中断。",
+                        "MP4 兼容性最好；MKV 更耐意外中断；WebM 仅支持 VP9 / AV1。",
                         ruled_tabs(
                             "rec-container",
                             &["MP4", "MKV", "WebM"],
                             self.rec_container_idx,
                             cx.listener(|this, idx, _, cx| {
                                 this.rec_container_idx = *idx;
+                                let next_container =
+                                    RECORD_CONTAINERS[(*idx).min(RECORD_CONTAINERS.len() - 1)];
+                                let cur_codec =
+                                    RECORD_CODECS[this.rec_codec_idx.min(RECORD_CODECS.len() - 1)];
+                                if !is_codec_supported_in_container(cur_codec, next_container) {
+                                    let fallback = default_codec_for_container(next_container);
+                                    this.rec_codec_idx = index_in(RECORD_CODECS, fallback, 3);
+                                    this.status = Some(StatusTone::Info(
+                                        format!(
+                                            "{} 不支持 {}，已自动切换为 {}",
+                                            next_container.to_ascii_uppercase(),
+                                            cur_codec.to_ascii_uppercase(),
+                                            fallback.to_ascii_uppercase()
+                                        )
+                                        .into(),
+                                    ));
+                                }
                                 this.dirty = true;
                                 cx.notify();
                             }),
@@ -1431,7 +1479,60 @@ impl PanelView {
             ))
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.confirm_close {
+            return div()
+                .w_full()
+                .px(px(24.))
+                .py(px(11.))
+                .border_t_1()
+                .border_color(c(CINNABAR))
+                .bg(c(SEAL_WASH))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .font_family(FONT_SERIF)
+                        .text_size(px(12.5))
+                        .text_color(c(CINNABAR))
+                        .child("仍有未落盘改动，是否先保存再关闭？"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(carved_button(
+                            "p-close-discard",
+                            "放弃并关闭",
+                            SlipButtonKind::GhostInk,
+                            |_, window, _| window.remove_window(),
+                        ))
+                        .child(carved_button(
+                            "p-close-cancel",
+                            "继续编辑",
+                            SlipButtonKind::PaperSecondary,
+                            cx.listener(|this, _, _, cx| {
+                                this.confirm_close = false;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(carved_button(
+                            "p-close-save",
+                            "保存并关闭",
+                            SlipButtonKind::SealPrimary,
+                            cx.listener(|this, _, window, cx| {
+                                if this.save_all(cx) {
+                                    window.remove_window();
+                                }
+                            }),
+                        )),
+                )
+                .into_any_element();
+        }
+
         let status_el = match &self.status {
             Some(StatusTone::Ok(msg)) => {
                 status_stamp(msg.clone(), JADE, JADE_WASH).into_any_element()
@@ -1486,10 +1587,11 @@ impl PanelView {
                         "落盘保存",
                         SlipButtonKind::SealPrimary,
                         cx.listener(|this, _, _, cx| {
-                            this.save_all(cx);
+                            let _ = this.save_all(cx);
                         }),
                     )),
             )
+            .into_any_element()
     }
 }
 
@@ -1534,16 +1636,55 @@ impl Render for PanelView {
             "拓笺 · Tuojian",
             "工作台",
             body,
-            |_, window, _| {
-                window.remove_window();
-            },
+            cx.listener(|this, _, window, cx| {
+                this.request_close(window, cx);
+            }),
         )
-        .on_key_down(|ev, window, cx| {
-            if ev.keystroke.key == "escape" {
-                window.remove_window();
-                cx.stop_propagation();
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            let k = ev.keystroke.key.as_str();
+            let ctrl = ev.keystroke.modifiers.control;
+            match k {
+                "escape" => {
+                    if this.confirm_close {
+                        this.confirm_close = false;
+                        cx.notify();
+                    } else {
+                        this.request_close(window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                "s" if ctrl => {
+                    let _ = this.save_all(cx);
+                    cx.stop_propagation();
+                }
+                "1" if ctrl => {
+                    this.page = PanelPage::General;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "2" if ctrl => {
+                    this.page = PanelPage::Api;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "3" if ctrl => {
+                    this.page = PanelPage::Text;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "4" if ctrl => {
+                    this.page = PanelPage::Longshot;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "5" if ctrl => {
+                    this.page = PanelPage::Record;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
             }
-        })
+        }))
     }
 }
 

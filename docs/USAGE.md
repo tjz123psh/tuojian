@@ -53,7 +53,7 @@ tuojian logs               # 查看服务日志
 | `Mod+Shift+Print` | 开始或完成长截图 |
 | `Mod+Ctrl+Print` | 钉住剪贴板图片 |
 
-Tuojian 通过 XDG GlobalShortcuts 注册并处理全局按键，首次在应用“快捷键”页启用，系统可能要求授权。应用显示系统实际绑定的组合键，不把建议值当作已生效。**桌面后端必须支持此接口；仅能枚举接口不等于能成功绑定。** KDE 由 xdg-desktop-portal-kde 提供该接口；KDE Plasma 6.8.1 实测 portal 返回版本 2，授权后 `tuojian-shortcuts.service` 保持 active，组合键为 `Meta+Print` / `Meta+Shift+Print` / `Meta+Ctrl+Print`（以 `tuojian shortcuts status` 为准）。本机 niri + GNOME portal 的历史拒绝记录见[兼容性与高速滚动记录](archive/SHORTCUTS_AND_SPEED.md)。
+Tuojian 通过 XDG GlobalShortcuts 注册并处理全局按键。**当前 0.4.x GPUI 工作台暂未内建“快捷键”页**，请使用 `tuojian shortcuts enable` / `status` 管理或配置合成器快捷键（系统可能要求授权，以 `tuojian shortcuts status` 返回的实际组合键为准）。**桌面后端必须支持此接口；仅能枚举接口不等于能成功绑定。** （注：KDE Plasma 6.8.1 的 `ScreenShot2` 与 portal v2 实测来自已退役的 `0.3.x` GTK4 版本；`0.4.x` GPUI 尚未重新接入 `KWin ScreenShot2` 捕获。）本机 niri + GNOME portal 的历史拒绝记录见[兼容性与高速滚动记录](archive/SHORTCUTS_AND_SPEED.md)。
 
 旧配置不会自动删除。`tuojian shortcuts legacy-list` 只读检查旧绑定；`install` / `remove` 子命令仅保留为显式传统兼容入口。版本化安装器不再自动写旧配置，即使环境中残留旧安装开关也不会恢复已移除的绑定。兼容示例在 `contrib/`：
 
@@ -165,7 +165,7 @@ $XDG_RUNTIME_DIR/tuojian/control.sock    用户私有控制 socket
 | `TUOJIAN_TRACE` | 输出 `tuojian-ui` 启动阶段打点；**变量存在即启用**（写成 `0` 也生效） |
 | `TUOJIAN_OCR_TRACE=1` | 输出 OCR 候选、PSM、耗时和置信度（不输出识别文本）；**必须精确为 `1`** |
 | `TUOJIAN_LONGSHOT_TRACE=1` | 输出长截图生命周期、队列和拼接数值 trace；不记录像素或运行期文本；**必须精确为 `1`** |
-| `TUOJIAN_LONGSHOT_BACKEND=grim` | 仅 niri/其他 wlroots 调试用；KDE 忽略此覆盖并固定走 ScreenShot2                      |
+| `TUOJIAN_LONGSHOT_BACKEND=grim` | 强制长截图改走 `grim` 调试（仅 wlroots）；当前 `0.4.x` GPUI 暂未接入 KDE `KWin ScreenShot2` |
 | `TUOJIAN_ICON_PATH` | 覆盖托盘图标目录 |
 | `TUOJIAN_API_KEY` | 模型接口密钥（默认读取的名字；也可在 `[api] api_key_env` 里改成别的变量） |
 | `OPENAI_API_KEY` | 后备密钥变量，兼容只设置了它的旧配置 |

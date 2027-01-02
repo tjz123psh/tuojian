@@ -319,6 +319,8 @@ accept 循环用 `poll()` 阻塞等待而不是 sleep 轮询。**这曾是一个
 
 ## 8. 合成器抽象（niri + KDE Plasma）
 
+> **当前状态（0.4.x GPUI）**：本节以下关于 `KWin ScreenShot2` 与 GTK `vellum-ui` 的实现与实测记录来自已退役的 `0.3.x` 版本。当前 `0.4.x` GPUI 暂未重新接入 `KWin ScreenShot2` 捕获，`tuojian doctor` 在 KDE 下会如实报告 `Warning`，待后续在 KDE 虚拟机中恢复并复测。
+
 用户要求同时支持 niri 与 KDE Plasma。两者共享同一套选区/标注代码；KDE Plasma 6.8.1 实测提供 wlr-layer-shell，因此选区覆盖层和长截图面板也走 layer-shell。截图与窗口控制路径仍不同。
 
 ### vellum 到底需要合成器做什么
