@@ -328,6 +328,41 @@ pub fn update(change: impl FnOnce(&mut Preferences)) -> io::Result<Preferences> 
     Ok(prefs)
 }
 
+pub fn parse_last_region(text: &str) -> Option<crate::Rect> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let x = value.get("x")?.as_i64()?.try_into().ok()?;
+    let y = value.get("y")?.as_i64()?.try_into().ok()?;
+    let w = value.get("w")?.as_i64()?.try_into().ok()?;
+    let h = value.get("h")?.as_i64()?.try_into().ok()?;
+    let rect = crate::Rect::new(x, y, w, h);
+    if !rect.valid() || rect.w > 32_768 || rect.h > 32_768 || rect.x < -32_768 || rect.y < -32_768 {
+        return None;
+    }
+    Some(rect)
+}
+
+pub fn load_last_region() -> Option<crate::Rect> {
+    let text = std::fs::read_to_string(paths::last_region_path()).ok()?;
+    parse_last_region(&text)
+}
+
+pub fn save_last_region(rect: crate::Rect) -> io::Result<()> {
+    let rect = rect.normalized();
+    if !rect.valid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "无效选区，未保存上次选区",
+        ));
+    }
+    let body = serde_json::json!({
+        "x": rect.x,
+        "y": rect.y,
+        "w": rect.w,
+        "h": rect.h,
+    });
+    crate::io::write_private_file_atomic(&paths::last_region_path(), format!("{body}\n").as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +418,19 @@ mod tests {
     fn broken_json_falls_back() {
         assert_eq!(parse("{not json"), Preferences::default());
         assert_eq!(parse("[]"), Preferences::default());
+    }
+
+    #[test]
+    fn last_region_round_trips_and_rejects_invalid_rects() {
+        let valid = crate::Rect::new(120, 80, 640, 480);
+        let text = format!(
+            r#"{{"x":{},"y":{},"w":{},"h":{}}}"#,
+            valid.x, valid.y, valid.w, valid.h
+        );
+        assert_eq!(parse_last_region(&text), Some(valid));
+        assert_eq!(parse_last_region(r#"{"x":0,"y":0,"w":0,"h":100}"#), None);
+        assert_eq!(parse_last_region(r#"{"x":0,"y":0,"w":-5,"h":100}"#), None);
+        assert_eq!(parse_last_region(r#"{"x":0,"y":0,"w":99999,"h":10}"#), None);
+        assert_eq!(parse_last_region("not json"), None);
     }
 }

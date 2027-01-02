@@ -52,7 +52,15 @@ enum Command {
     Region {
         #[command(flatten)]
         output: OutputFlags,
+        /// 抓取屏幕前等待的秒数（0–60）
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=60))]
+        delay: u32,
+        /// 重复上一次已确认的选区直接截图
+        #[arg(long)]
+        last_region: bool,
     },
+    /// 独立屏幕取色器：点击采样并复制 #RRGGBB 后退出
+    PickColor,
     /// 长截图（滚动拼接）
     Long {
         #[command(flatten)]
@@ -300,7 +308,22 @@ fn run() -> anyhow::Result<u8> {
             Ok(0)
         }
         Command::Support { json, output } => support(json, output),
-        Command::Region { output } => capture(Action::Region, &output, &[]),
+        Command::Region {
+            output,
+            delay,
+            last_region,
+        } => {
+            let mut internal = Vec::new();
+            if delay > 0 {
+                internal.push("--delay".to_string());
+                internal.push(delay.to_string());
+            }
+            if last_region {
+                internal.push("--last-region".to_string());
+            }
+            capture(Action::Region, &output, &internal)
+        }
+        Command::PickColor => handover(ui::active_ui_binary(), &["pick-color".to_string()]),
         Command::Long {
             output,
             longshot_trace,
@@ -742,5 +765,23 @@ mod tests {
             }
             _ => panic!("parsed the wrong command"),
         }
+    }
+
+    #[test]
+    fn region_delay_last_region_and_pick_color_parse() {
+        let cli = Cli::try_parse_from(["tuojian", "region", "--delay", "5", "--last-region"])
+            .expect("region shortcut flags parse");
+        match cli.command {
+            Command::Region {
+                delay, last_region, ..
+            } => {
+                assert_eq!(delay, 5);
+                assert!(last_region);
+            }
+            _ => panic!("parsed the wrong command"),
+        }
+        assert!(Cli::try_parse_from(["tuojian", "region", "--delay", "61"]).is_err());
+        let pick = Cli::try_parse_from(["tuojian", "pick-color"]).expect("pick-color parses");
+        assert!(matches!(pick.command, Command::PickColor));
     }
 }

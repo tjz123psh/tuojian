@@ -50,6 +50,7 @@ pub enum PickMode {
     Record {
         audio: Option<tuojian_core::record::AudioMode>,
     },
+    PickColor,
 }
 
 fn open_region_window_with_fallback(
@@ -375,7 +376,7 @@ impl RegionView {
         cx.notify();
     }
 
-    fn pick_color(&mut self, pos: (f32, f32)) {
+    fn pick_color(&mut self, pos: (f32, f32)) -> String {
         let x =
             (pos.0.floor() as isize).clamp(0, self.base.width.saturating_sub(1) as isize) as usize;
         let y =
@@ -386,6 +387,15 @@ impl RegionView {
         match io::copy_text(&hex) {
             Ok(()) => self.toast = Some(format!("已取色并复制 {hex}").into()),
             Err(_) => self.toast = Some(format!("已取色 {hex}").into()),
+        }
+        hex
+    }
+
+    fn remember_selection(&self) {
+        if self.pick_mode == PickMode::Capture
+            && let Some(sel) = self.selection.filter(Rect::valid)
+        {
+            let _ = prefs::save_last_region(sel);
         }
     }
 
@@ -434,6 +444,7 @@ impl RegionView {
                 }
             }
         }
+        self.remember_selection();
         if p.always_preview || (!do_save && !do_copy) {
             crate::preview::open_preview_image_with_notice(
                 Arc::new(crop),
@@ -458,6 +469,7 @@ impl RegionView {
         };
         match io::copy_image(&crop) {
             Ok(()) => {
+                self.remember_selection();
                 io::notify(
                     "拓笺 已复制",
                     &format!("{}×{}", crop.width, crop.height),
@@ -476,6 +488,7 @@ impl RegionView {
         let Some(crop) = self.export_selection() else {
             return;
         };
+        self.remember_selection();
         crate::pin::open_pin_image_handoff(Arc::new(crop), Some(window.window_handle()), cx);
     }
 
@@ -483,6 +496,7 @@ impl RegionView {
         let Some(crop) = self.export_selection() else {
             return;
         };
+        self.remember_selection();
         crate::result::open_result_for_image_handoff(
             Arc::new(crop),
             Some(window.window_handle()),
@@ -535,8 +549,19 @@ impl RegionView {
         self.cursor_pos = Some(pos);
         self.toast = None;
 
+        if self.pick_mode == PickMode::PickColor {
+            let hex = self.pick_color(pos);
+            let msg = self
+                .toast
+                .as_ref()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("已取色 {hex}"));
+            io::notify("拓笺 取色", &msg, "low");
+            window.remove_window();
+            return;
+        }
         if self.tool == Tool::Eyedropper {
-            self.pick_color(pos);
+            let _ = self.pick_color(pos);
             cx.notify();
             return;
         }
@@ -714,7 +739,7 @@ impl RegionView {
                             window.remove_window();
                             return;
                         }
-                        PickMode::Capture => {}
+                        PickMode::Capture | PickMode::PickColor => {}
                     }
                 }
             }
@@ -1444,7 +1469,9 @@ impl Render for RegionView {
             fh.focus(window, cx);
         }
 
-        let show_mag = (self.selection.is_none() || self.tool == Tool::Eyedropper)
+        let show_mag = (self.pick_mode == PickMode::PickColor
+            || self.selection.is_none()
+            || self.tool == Tool::Eyedropper)
             && !matches!(self.drag, DragMode::Drawing { .. });
 
         let (sw, sh) = self.img_size();
@@ -1494,7 +1521,17 @@ impl Render for RegionView {
                         window.remove_window();
                         cx.stop_propagation();
                     }
-                    "enter" => this.action_save(window, cx),
+                    "space" if this.pick_mode == PickMode::Capture => {
+                        let (w, h) = this.img_size();
+                        this.selection = Some(Rect::new(0, 0, w, h));
+                        this.drag = DragMode::None;
+                        this.toast = Some("已全选当前画面".into());
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" if this.pick_mode != PickMode::PickColor => {
+                        this.action_save(window, cx)
+                    }
                     "z" if ctrl && shift => {
                         if this.history.redo() {
                             this.rebuild_committed();
@@ -1570,8 +1607,10 @@ impl Render for RegionView {
             .when_some(self.draft.clone(), |root, draft| {
                 root.child(render_draft_overlay(draft))
             })
-            // 暖墨暗纱遮罩
-            .child(self.render_dim_veil(self.selection))
+            // 暖墨暗纱遮罩（独立取色模式保持原图清晰不压暗）
+            .when(self.pick_mode != PickMode::PickColor, |root| {
+                root.child(self.render_dim_veil(self.selection))
+            })
             // 选区框 + 尺寸签 + 控制点
             .when_some(self.selection.filter(Rect::valid), |root, sel| {
                 root.child(self.render_selection_frame(sel))
@@ -1640,7 +1679,12 @@ impl Render for RegionView {
                                     PickMode::Record { .. } => {
                                         "拖曳框选录屏区域 · 松手即开始录制 · 右键或 Esc 取消"
                                     }
-                                    PickMode::Capture => "拖曳框选区域 · 右键或 Esc 取消",
+                                    PickMode::PickColor => {
+                                        "点击取色并复制 #RRGGBB · 右键或 Esc 取消"
+                                    }
+                                    PickMode::Capture => {
+                                        "拖曳框选区域 · 空格全屏 · 右键或 Esc 取消"
+                                    }
                                 }),
                         ),
                 )

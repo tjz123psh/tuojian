@@ -56,6 +56,7 @@ struct Tray {
     version: String,
     status: Response,
     prefs: Preferences,
+    has_last_region: bool,
     tx: Sender<Message>,
 }
 
@@ -65,6 +66,7 @@ impl Tray {
             version: tuojian_core::VERSION.to_string(),
             status: Response::stopped(),
             prefs: prefs::load(),
+            has_last_region: tuojian_core::prefs::load_last_region().is_some(),
             tx,
         }
     }
@@ -127,6 +129,7 @@ impl Tray {
 
     fn refresh_preferences(&mut self) {
         self.prefs = prefs::load();
+        self.has_last_region = tuojian_core::prefs::load_last_region().is_some();
     }
 
     fn refresh(&mut self, status: Response) {
@@ -207,6 +210,10 @@ impl Tray {
     /// owns the handover to «tuojian-ui». Spawning happens on a thread because
     /// the menu callback must not block the tray's service task.
     fn open_panel(&self) {
+        self.spawn_cli("panel", "设置面板无法启动");
+    }
+
+    fn spawn_cli(&self, subcommand: &'static str, error_msg: &'static str) {
         std::thread::spawn(move || {
             let Some(exe) = locate("tuojian") else {
                 tuojian_core::io::notify("tuojian", "未找到 tuojian 可执行文件", "critical");
@@ -215,21 +222,20 @@ impl Tray {
             use std::os::unix::process::CommandExt;
             let mut command = std::process::Command::new(exe);
             command
-                .arg("panel")
-                // Without this the panel would die with the tray, and a settings
-                // window must outlive a tray restart.
+                .arg(subcommand)
+                // Without this the child would die with the tray.
                 .process_group(0)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             // The tray starts at login, before the compositor exports its
-            // display variables, so a panel launched from it would otherwise
+            // display variables, so a GUI launched from it would otherwise
             // die with "Failed to open display".
             tuojian_core::session_env::apply_to_command(&mut command);
             let spawned = command.spawn();
             match spawned {
                 Ok(child) => tuojian_core::proc::reap_in_background(child),
-                Err(_) => tuojian_core::io::notify("tuojian", "设置面板无法启动", "critical"),
+                Err(_) => tuojian_core::io::notify("tuojian", error_msg, "critical"),
             }
         });
     }
@@ -292,6 +298,18 @@ impl ksni::Tray for Tray {
         );
         items.push(
             StandardItem {
+                label: "重复上次选区".into(),
+                icon_name: "edit-redo-symbolic".into(),
+                enabled: !recording && !long_active && self.has_last_region,
+                activate: Box::new(|tray: &mut Self| {
+                    tray.dispatch_with_args(Action::Region, vec!["--last-region".into()])
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        items.push(
+            StandardItem {
                 label: self.long_label().into(),
                 icon_name: if long_active {
                     "media-playback-stop-symbolic"
@@ -310,6 +328,18 @@ impl ksni::Tray for Tray {
                 label: "钉住剪贴板".into(),
                 icon_name: "view-pin-symbolic".into(),
                 activate: Box::new(|tray: &mut Self| tray.dispatch(Action::PinLast)),
+                ..Default::default()
+            }
+            .into(),
+        );
+        items.push(
+            StandardItem {
+                label: "取色".into(),
+                icon_name: "color-select-symbolic".into(),
+                enabled: !recording && !long_active,
+                activate: Box::new(|tray: &mut Self| {
+                    tray.spawn_cli("pick-color", "取色器无法启动")
+                }),
                 ..Default::default()
             }
             .into(),
@@ -670,6 +700,7 @@ mod tests {
             version: tuojian_core::VERSION.to_string(),
             status: Response::stopped(),
             prefs: Preferences::default(),
+            has_last_region: false,
             tx,
         }
     }
@@ -975,8 +1006,10 @@ mod tests {
             labels,
             vec![
                 "区域截图",
+                "重复上次选区",
                 "长截图",
                 "钉住剪贴板",
+                "取色",
                 "停止录屏",
                 "取消录屏",
                 "打开工作台",
@@ -1005,8 +1038,10 @@ mod tests {
             labels,
             vec![
                 "区域截图",
+                "重复上次选区",
                 "长截图",
                 "钉住剪贴板",
+                "取色",
                 "录屏（区域）",
                 "录屏（全屏）",
                 "打开工作台",

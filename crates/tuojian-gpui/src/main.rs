@@ -28,7 +28,12 @@ enum LaunchMode {
         image: Option<PathBuf>,
         select: Option<Rect>,
         tool: Option<annotate_model::Tool>,
+        delay_secs: u32,
+        last_region: bool,
         output: OutputFlags,
+    },
+    PickColor {
+        image: Option<PathBuf>,
     },
     Long {
         image: Option<PathBuf>,
@@ -74,12 +79,20 @@ fn parse_args() -> LaunchMode {
             let mut image = None;
             let mut select = None;
             let mut tool = None;
+            let mut delay_secs = 0u32;
+            let mut last_region = false;
             let mut output = OutputFlags::default();
             while let Some(flag) = args.next() {
                 match flag.as_str() {
                     "--image" => image = args.next().map(PathBuf::from),
                     "--select" => select = args.next().and_then(|s| parse_rect(&s)),
                     "--tool" => tool = args.next().and_then(|s| annotate_model::Tool::from_cli(&s)),
+                    "--delay" => {
+                        if let Some(secs) = args.next().and_then(|s| s.parse::<u32>().ok()) {
+                            delay_secs = secs.min(60);
+                        }
+                    }
+                    "--last-region" => last_region = true,
                     "--no-save" => output.no_save = true,
                     "--no-copy" => output.no_copy = true,
                     _ => {}
@@ -89,8 +102,19 @@ fn parse_args() -> LaunchMode {
                 image,
                 select,
                 tool,
+                delay_secs,
+                last_region,
                 output,
             }
+        }
+        "pick-color" => {
+            let mut image = None;
+            while let Some(flag) = args.next() {
+                if flag == "--image" {
+                    image = args.next().map(PathBuf::from);
+                }
+            }
+            LaunchMode::PickColor { image }
         }
         "long" => {
             let mut image = None;
@@ -306,6 +330,62 @@ fn prefer_active_vulkan_icd() {
     }
 }
 
+fn run_last_region_capture(output: OutputFlags) -> Result<Option<Arc<Rgb8>>, i32> {
+    let Some(rect) = prefs::load_last_region() else {
+        let msg = "尚无上次选区记录，请先完成一次区域截图";
+        eprintln!("[tuojian-gpui] {msg}");
+        io::notify("拓笺 重复上次选区", msg, "normal");
+        return Err(2);
+    };
+    let crop = match platform::active_capture_backend().capture_region(rect) {
+        Ok(rgb) => rgb,
+        Err(err) => {
+            let msg = format!("按上次选区截图失败：{err}");
+            eprintln!("[tuojian-gpui] {msg}");
+            io::notify("拓笺 截图失败", &msg, "normal");
+            return Err(1);
+        }
+    };
+    let p = prefs::load();
+    let do_save = output.should_save(p.save);
+    let do_copy = output.should_copy(p.copy);
+    let mut msgs = Vec::new();
+    if do_save {
+        match io::save_image(&crop, "tuojian") {
+            Ok(path) => {
+                if let Some(name) = path.file_name().map(|s| s.to_string_lossy().into_owned()) {
+                    msgs.push(format!("已保存 {name}"));
+                }
+            }
+            Err(err) => {
+                let msg = format!("保存失败：{err}");
+                eprintln!("[tuojian-gpui] {msg}");
+                io::notify("拓笺 截图失败", &msg, "normal");
+                return Err(1);
+            }
+        }
+    }
+    if do_copy {
+        match io::copy_image(&crop) {
+            Ok(()) => msgs.push("已复制".into()),
+            Err(err) => {
+                let msg = format!("复制失败：{err}");
+                eprintln!("[tuojian-gpui] {msg}");
+                io::notify("拓笺 截图失败", &msg, "normal");
+                return Err(1);
+            }
+        }
+    }
+    if p.always_preview || (!do_save && !do_copy) {
+        Ok(Some(Arc::new(crop)))
+    } else {
+        if !msgs.is_empty() {
+            io::notify("拓笺 截图完成", &msgs.join(" · "), "low");
+        }
+        Ok(None)
+    }
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info-json")) {
         if std::env::args_os().count() != 2 {
@@ -323,6 +403,25 @@ fn main() {
     if let LaunchMode::DebugCapture(output) = mode {
         std::process::exit(run_debug_capture(output));
     }
+    if let LaunchMode::Region { delay_secs, .. } = &mode
+        && *delay_secs > 0
+    {
+        std::thread::sleep(std::time::Duration::from_secs(u64::from(*delay_secs)));
+    }
+    let last_region_preview = if let LaunchMode::Region {
+        last_region: true,
+        output,
+        ..
+    } = &mode
+    {
+        match run_last_region_capture(*output) {
+            Ok(None) => std::process::exit(0),
+            Ok(Some(img)) => Some(img),
+            Err(code) => std::process::exit(code),
+        }
+    } else {
+        None
+    };
     if let LaunchMode::Record {
         fullscreen: true,
         audio,
@@ -337,7 +436,12 @@ fn main() {
 
     // 在 GPUI/Vulkan 初始化前并行抓取屏幕底图，避免串行等待 grim 完成。
     let prefetched_frame = match &mode {
-        LaunchMode::Region { image: None, .. }
+        LaunchMode::Region {
+            image: None,
+            last_region: false,
+            ..
+        }
+        | LaunchMode::PickColor { image: None }
         | LaunchMode::Long {
             image: None,
             select: None,
@@ -373,22 +477,57 @@ fn main() {
                     image,
                     select,
                     tool,
+                    last_region,
                     output,
-                } => match prefetched_frame {
+                    ..
+                } => {
+                    if last_region {
+                        if let Some(crop) = last_region_preview {
+                            preview::open_preview_image_with_notice(
+                                crop,
+                                "上次选区".into(),
+                                None,
+                                None,
+                                cx,
+                            );
+                        } else {
+                            cx.quit();
+                        }
+                    } else if let Some(rx) = prefetched_frame {
+                        region::open_region_prefetched(
+                            rx,
+                            select,
+                            tool,
+                            region::PickMode::Capture,
+                            output,
+                            cx,
+                        );
+                    } else {
+                        region::open_region(
+                            image,
+                            select,
+                            tool,
+                            region::PickMode::Capture,
+                            output,
+                            cx,
+                        );
+                    }
+                }
+                LaunchMode::PickColor { image } => match prefetched_frame {
                     Some(rx) => region::open_region_prefetched(
                         rx,
-                        select,
-                        tool,
-                        region::PickMode::Capture,
-                        output,
+                        None,
+                        Some(annotate_model::Tool::Eyedropper),
+                        region::PickMode::PickColor,
+                        OutputFlags::default(),
                         cx,
                     ),
                     None => region::open_region(
                         image,
-                        select,
-                        tool,
-                        region::PickMode::Capture,
-                        output,
+                        None,
+                        Some(annotate_model::Tool::Eyedropper),
+                        region::PickMode::PickColor,
+                        OutputFlags::default(),
                         cx,
                     ),
                 },

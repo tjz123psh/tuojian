@@ -84,6 +84,11 @@ pub fn tray_config_path() -> PathBuf {
     config_home().join("tuojian/tray.json")
 }
 
+/// Last confirmed screenshot selection, stored privately under XDG state.
+pub fn last_region_path() -> PathBuf {
+    state_dir().join("last-region.json")
+}
+
 /// Screenshot output directory, matching niri's default.
 pub fn default_screenshot_dir() -> PathBuf {
     home().join("Pictures/Screenshots")
