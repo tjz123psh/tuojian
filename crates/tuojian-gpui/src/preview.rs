@@ -1,7 +1,8 @@
 //! 独立宣纸图片查看器（展卷 · 支持长图流畅缩放拖动与就地批注编辑）。
 
 use crate::annotate_model::{
-    Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, format_hex, snap_angle,
+    Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, ToolStyleMemory, format_hex,
+    snap_angle,
 };
 use crate::annotate_render::{
     draw_annotation_onto, pixmap_from_base, pixmap_to_tiles, render_crop_to_rgb8,
@@ -146,8 +147,15 @@ struct PreviewView {
     editing: bool,
     tool: Tool,
     group_last_tool: [Tool; 7],
+    tool_styles: ToolStyleMemory,
     style: AnnotationStyle,
     history: History,
+    selected_anno: Option<usize>,
+    dragging_anno: Option<(usize, (f32, f32))>,
+    editing_text_idx: Option<usize>,
+    cropping: bool,
+    crop_start: Option<(f32, f32)>,
+    crop_rect: Option<Rect>,
     committed_pixmap: Option<tiny_skia::Pixmap>,
     draft: Option<Annotation>,
     draft_start: Option<(f32, f32)>,
@@ -174,6 +182,8 @@ impl PreviewView {
                 this.commit_text(window, cx);
             }
         });
+        let tool_styles = ToolStyleMemory::default();
+        let initial_style = tool_styles.get(Tool::Arrow);
         Self {
             paper_bg: build_paper_texture(PREVIEW_W, PREVIEW_H),
             label,
@@ -197,8 +207,15 @@ impl PreviewView {
             editing: false,
             tool: Tool::Arrow,
             group_last_tool: ToolGroup::ALL.map(ToolGroup::default_tool),
-            style: AnnotationStyle::default(),
+            tool_styles,
+            style: initial_style,
             history: History::new(),
+            selected_anno: None,
+            dragging_anno: None,
+            editing_text_idx: None,
+            cropping: false,
+            crop_start: None,
+            crop_rect: None,
             committed_pixmap: None,
             draft: None,
             draft_start: None,
@@ -336,12 +353,63 @@ impl PreviewView {
     fn reset_edit_state(&mut self) {
         self.editing = false;
         self.comparing_original = false;
+        self.cropping = false;
+        self.crop_start = None;
+        self.crop_rect = None;
+        self.selected_anno = None;
+        self.dragging_anno = None;
+        self.editing_text_idx = None;
         self.history = History::new();
         self.committed_pixmap = None;
         self.draft = None;
         self.draft_start = None;
         self.clear_draft_patch();
         self.text_anchor = None;
+    }
+
+    fn toggle_cropping(&mut self, cx: &mut Context<Self>) {
+        self.cropping = !self.cropping;
+        self.crop_start = None;
+        self.crop_rect = None;
+        self.selected_anno = None;
+        self.dragging_anno = None;
+        self.status = if self.cropping {
+            PreviewStatus::Info("裁剪模式：在图上拖框后按 Enter 或点「应用裁剪」".into())
+        } else {
+            PreviewStatus::Info("已退出裁剪模式".into())
+        };
+        cx.notify();
+    }
+
+    fn apply_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(rect) = self.crop_rect.filter(Rect::valid) else {
+            self.status = PreviewStatus::Warn("请先拖选裁剪区域".into());
+            cx.notify();
+            return;
+        };
+        let Some(base) = self.rgb.as_ref() else {
+            return;
+        };
+        let clamped = rect
+            .normalized()
+            .clamp_to(base.width as i32, base.height as i32);
+        if !clamped.valid() {
+            return;
+        }
+        let cropped = Arc::new(render_crop_to_rgb8(base, clamped, self.history.items()));
+        let tiles = rgb8_to_tiles(&cropped, PREVIEW_TILE_W, PREVIEW_TILE_H);
+        let overview = build_overview_thumbnail(&cropped, OVERVIEW_MAX_W, OVERVIEW_MAX_H);
+        let (cw, ch) = (cropped.width, cropped.height);
+        self.reset_edit_state();
+        self.editing = true;
+        self.zoom = fit_zoom(cw, ch);
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.rgb = Some(cropped);
+        self.replace_overview(overview);
+        self.replace_tiles(tiles);
+        self.status = PreviewStatus::Ok(format!("已裁剪为 {cw}×{ch}").into());
+        cx.notify();
     }
 
     fn toggle_compare_original(&mut self, cx: &mut Context<Self>) {
@@ -410,7 +478,15 @@ impl PreviewView {
     }
 
     fn set_tool(&mut self, tool: Tool) {
+        self.tool_styles.set(self.tool, self.style);
         self.tool = tool;
+        self.style = self.tool_styles.get(tool);
+        if tool != Tool::Select {
+            self.selected_anno = None;
+        }
+        self.cropping = false;
+        self.crop_start = None;
+        self.crop_rect = None;
         self.group_last_tool[tool.group() as usize] = tool;
     }
 
@@ -472,7 +548,23 @@ impl PreviewView {
         let value = self.text_editor.read(cx).value().trim().to_string();
         self.text_editor
             .update(cx, |s, cx| s.set_value("", window, cx));
-        if !value.is_empty() {
+        if let Some(edit_idx) = self.editing_text_idx.take() {
+            if value.is_empty() {
+                let _ = self.history.remove_at(edit_idx);
+                self.selected_anno = None;
+            } else if let Some(Annotation::Text { text, .. }) =
+                self.history.items().get(edit_idx).cloned()
+                && text != value
+            {
+                self.history.checkpoint();
+                if let Some(Annotation::Text { text: slot, .. }) =
+                    self.history.items_mut().get_mut(edit_idx)
+                {
+                    *slot = value;
+                }
+            }
+            self.rebuild_committed();
+        } else if !value.is_empty() {
             let item = Annotation::Text {
                 pos,
                 text: value,
@@ -488,6 +580,7 @@ impl PreviewView {
 
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_anchor = None;
+        self.editing_text_idx = None;
         self.text_editor
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.focus_handle.focus(window, cx);
@@ -953,10 +1046,33 @@ impl PreviewView {
                                 None,
                                 cx.listener(|this, _, _, cx| {
                                     this.history = History::new();
+                                    this.selected_anno = None;
                                     this.rebuild_committed();
                                     cx.notify();
                                 }),
                             ))
+                            .child(toggle_icon_chip(
+                                "pv-crop",
+                                IconName::Crop,
+                                if self.cropping {
+                                    "退出裁剪"
+                                } else {
+                                    "裁剪"
+                                },
+                                self.cropping,
+                                cx.listener(|this, _, _, cx| this.toggle_cropping(cx)),
+                            ))
+                            .when(
+                                self.cropping && self.crop_rect.is_some_and(|r| r.valid()),
+                                |row| {
+                                    row.child(tb_action(
+                                        "pv-crop-apply",
+                                        "应用裁剪",
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.apply_crop(cx)),
+                                    ))
+                                },
+                            )
                             .when(!self.history.items().is_empty(), |row| {
                                 row.child(toggle_icon_chip(
                                     "pv-compare",
@@ -1401,7 +1517,7 @@ impl Render for PreviewView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    if !this.editing || this.tool == Tool::Select {
+                    if !this.editing {
                         this.dragging = true;
                         this.drag_last = Some(ev.position);
                         cx.notify();
@@ -1409,6 +1525,42 @@ impl Render for PreviewView {
                     }
                     if this.text_anchor.is_some() {
                         this.commit_text(window, cx);
+                        return;
+                    }
+                    if this.cropping {
+                        if let Some(pos) = this.screen_to_image(ev.position) {
+                            this.crop_start = Some(pos);
+                            this.crop_rect = Some(Rect::new(pos.0 as i32, pos.1 as i32, 0, 0));
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if this.tool == Tool::Select {
+                        if let Some(pos) = this.screen_to_image(ev.position)
+                            && let Some(hit_idx) = this.history.hit_test_top(pos)
+                        {
+                            this.selected_anno = Some(hit_idx);
+                            if ev.click_count >= 2
+                                && let Some(Annotation::Text {
+                                    pos: tpos, text, ..
+                                }) = this.history.items().get(hit_idx).cloned()
+                            {
+                                this.editing_text_idx = Some(hit_idx);
+                                this.text_anchor = Some(tpos);
+                                this.text_editor
+                                    .update(cx, |s, cx| s.set_value(text, window, cx));
+                                this.text_pending_focus = true;
+                            } else {
+                                this.history.checkpoint();
+                                this.dragging_anno = Some((hit_idx, pos));
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        this.selected_anno = None;
+                        this.dragging = true;
+                        this.drag_last = Some(ev.position);
+                        cx.notify();
                         return;
                     }
                     let Some(pos) = this.screen_to_image(ev.position) else {
@@ -1448,6 +1600,17 @@ impl Render for PreviewView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.overview_dragging = false;
+                    if this.crop_start.take().is_some() {
+                        if this.crop_rect.is_some_and(|r| r.w < 4 || r.h < 4) {
+                            this.crop_rect = None;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    if this.dragging_anno.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
                     if this.dragging {
                         this.dragging = false;
                         this.drag_last = None;
@@ -1467,6 +1630,35 @@ impl Render for PreviewView {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.overview_dragging {
                     this.jump_from_overview(f32::from(ev.position.y), cx);
+                    return;
+                }
+                if let Some(start) = this.crop_start
+                    && let Some(pos) = this.screen_to_image_clamped(ev.position)
+                {
+                    let r = Rect::new(
+                        start.0.round() as i32,
+                        start.1.round() as i32,
+                        (pos.0 - start.0).round() as i32,
+                        (pos.1 - start.1).round() as i32,
+                    )
+                    .normalized();
+                    this.crop_rect = Some(r);
+                    cx.notify();
+                    return;
+                }
+                if let Some((idx, last)) = this.dragging_anno
+                    && let Some(pos) = this.screen_to_image_clamped(ev.position)
+                {
+                    let dx = pos.0 - last.0;
+                    let dy = pos.1 - last.1;
+                    if dx.abs() > 0.0 || dy.abs() > 0.0 {
+                        if let Some(item) = this.history.items_mut().get_mut(idx) {
+                            item.translate(dx, dy);
+                        }
+                        this.dragging_anno = Some((idx, pos));
+                        this.rebuild_committed();
+                        cx.notify();
+                    }
                     return;
                 }
                 if this.dragging {
@@ -1556,6 +1748,38 @@ impl Render for PreviewView {
                         })
                         .when_some(self.draft.clone(), |layer, draft| {
                             layer.child(render_draft_overlay_scaled(draft, self.zoom))
+                        })
+                        .when_some(
+                            self.selected_anno
+                                .and_then(|idx| self.history.items().get(idx))
+                                .map(Annotation::bounds)
+                                .filter(Rect::valid),
+                            |layer, b| {
+                                layer.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(b.x as f32 * self.zoom - 2.))
+                                        .top(px(b.y as f32 * self.zoom - 2.))
+                                        .w(px(b.w as f32 * self.zoom + 4.))
+                                        .h(px(b.h as f32 * self.zoom + 4.))
+                                        .border_1()
+                                        .border_color(c(CINNABAR))
+                                        .bg(hsla(0.02, 0.70, 0.44, 0.08)),
+                                )
+                            },
+                        )
+                        .when_some(self.crop_rect.filter(Rect::valid), |layer, cr| {
+                            layer.child(
+                                div()
+                                    .absolute()
+                                    .left(px(cr.x as f32 * self.zoom))
+                                    .top(px(cr.y as f32 * self.zoom))
+                                    .w(px(cr.w as f32 * self.zoom))
+                                    .h(px(cr.h as f32 * self.zoom))
+                                    .border_2()
+                                    .border_color(c(CINNABAR))
+                                    .bg(hsla(0.02, 0.72, 0.44, 0.12)),
+                            )
                         })
                         .when_some(self.text_anchor, |layer, (tx, ty)| {
                             layer.child(
@@ -1778,12 +2002,45 @@ impl Render for PreviewView {
             }
             match k {
                 "escape" => {
-                    if this.editing {
+                    if this.cropping {
+                        this.toggle_cropping(cx);
+                    } else if this.editing {
                         this.toggle_editing(window, cx);
                     } else {
                         window.remove_window();
                     }
                     cx.stop_propagation();
+                }
+                "enter" if this.cropping && this.crop_rect.is_some_and(|r| r.valid()) => {
+                    this.apply_crop(cx);
+                    cx.stop_propagation();
+                }
+                "delete" | "backspace" if this.editing => {
+                    if let Some(idx) = this.selected_anno.take()
+                        && this.history.remove_at(idx).is_some()
+                    {
+                        this.rebuild_committed();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }
+                "up" | "down" | "left" | "right" if this.editing => {
+                    if let Some(idx) = this.selected_anno {
+                        let step = if shift { 10.0 } else { 1.0 };
+                        let (dx, dy) = match k {
+                            "up" => (0.0, -step),
+                            "down" => (0.0, step),
+                            "left" => (-step, 0.0),
+                            _ => (step, 0.0),
+                        };
+                        this.history.checkpoint();
+                        if let Some(item) = this.history.items_mut().get_mut(idx) {
+                            item.translate(dx, dy);
+                        }
+                        this.rebuild_committed();
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                 }
                 "q" if !this.editing => {
                     window.remove_window();
@@ -1791,18 +2048,21 @@ impl Render for PreviewView {
                 }
                 "z" if ctrl && shift && this.editing => {
                     if this.history.redo() {
+                        this.selected_anno = None;
                         this.rebuild_committed();
                         cx.notify();
                     }
                 }
                 "z" if ctrl && this.editing => {
                     if this.history.undo() {
+                        this.selected_anno = None;
                         this.rebuild_committed();
                         cx.notify();
                     }
                 }
                 "y" if ctrl && this.editing => {
                     if this.history.redo() {
+                        this.selected_anno = None;
                         this.rebuild_committed();
                         cx.notify();
                     }

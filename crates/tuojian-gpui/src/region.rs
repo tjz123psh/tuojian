@@ -7,7 +7,8 @@
 //!   椭圆（实心）、序号印章、中文文字（接 fcitx5）、实色遮挡、马赛克、模糊、取色器。
 
 use crate::annotate_model::{
-    Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, format_hex, hex_rgb, snap_angle,
+    Annotation, AnnotationStyle, History, PALETTE, Tool, ToolGroup, ToolStyleMemory, format_hex,
+    hex_rgb, snap_angle,
 };
 use crate::annotate_render::{
     draw_annotation_onto, pixmap_from_base, pixmap_to_gpui, render_crop_to_rgb8,
@@ -40,6 +41,7 @@ enum DragMode {
     Creating { start: (f32, f32) },
     MovingSel { start: (f32, f32), orig: Rect },
     ResizingSel { handle: Handle, orig: Rect },
+    MovingAnno { idx: usize, last: (f32, f32) },
     Drawing { start: (f32, f32) },
 }
 
@@ -223,8 +225,11 @@ struct RegionView {
     output: crate::runtime::OutputFlags,
     tool: Tool,
     group_last_tool: [Tool; 7],
+    tool_styles: ToolStyleMemory,
     style: AnnotationStyle,
     history: History,
+    selected_anno: Option<usize>,
+    editing_text_idx: Option<usize>,
     draft: Option<Annotation>,
     drag: DragMode,
     cursor_pos: Option<(f32, f32)>,
@@ -274,6 +279,8 @@ impl RegionView {
         let mut group_last_tool = ToolGroup::ALL.map(ToolGroup::default_tool);
         group_last_tool[initial.group() as usize] = initial;
 
+        let tool_styles = ToolStyleMemory::default();
+        let initial_style = tool_styles.get(initial);
         Self {
             base,
             committed_pixmap,
@@ -285,8 +292,11 @@ impl RegionView {
             output,
             tool: initial,
             group_last_tool,
-            style: AnnotationStyle::default(),
+            tool_styles,
+            style: initial_style,
             history: History::new(),
+            selected_anno: None,
+            editing_text_idx: None,
             draft: None,
             drag: DragMode::None,
             cursor_pos: None,
@@ -354,7 +364,23 @@ impl RegionView {
         let value = self.text_editor.read(cx).value().trim().to_string();
         self.text_editor
             .update(cx, |s, cx| s.set_value("", window, cx));
-        if !value.is_empty() {
+        if let Some(edit_idx) = self.editing_text_idx.take() {
+            if value.is_empty() {
+                let _ = self.history.remove_at(edit_idx);
+                self.selected_anno = None;
+            } else if let Some(Annotation::Text { text, .. }) =
+                self.history.items().get(edit_idx).cloned()
+                && text != value
+            {
+                self.history.checkpoint();
+                if let Some(Annotation::Text { text: slot, .. }) =
+                    self.history.items_mut().get_mut(edit_idx)
+                {
+                    *slot = value;
+                }
+            }
+            self.rebuild_committed();
+        } else if !value.is_empty() {
             let item = Annotation::Text {
                 pos,
                 text: value,
@@ -370,6 +396,7 @@ impl RegionView {
 
     fn cancel_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text_anchor = None;
+        self.editing_text_idx = None;
         self.text_editor
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.focus_handle.focus(window, cx);
@@ -597,12 +624,35 @@ impl RegionView {
             if let Some(handle) = self.hit_handle(pos)
                 && let Some(orig) = self.selection
             {
+                self.selected_anno = None;
                 self.drag = DragMode::ResizingSel { handle, orig };
+            } else if let Some(hit_idx) = self.history.hit_test_top(pos) {
+                self.selected_anno = Some(hit_idx);
+                if ev.click_count >= 2
+                    && let Some(Annotation::Text {
+                        pos: tpos, text, ..
+                    }) = self.history.items().get(hit_idx).cloned()
+                {
+                    self.editing_text_idx = Some(hit_idx);
+                    self.text_anchor = Some(tpos);
+                    self.text_editor
+                        .update(cx, |s, cx| s.set_value(text, window, cx));
+                    self.text_pending_focus = true;
+                    self.drag = DragMode::None;
+                } else {
+                    self.history.checkpoint();
+                    self.drag = DragMode::MovingAnno {
+                        idx: hit_idx,
+                        last: pos,
+                    };
+                }
             } else if let Some(orig) = self.selection
                 && orig.contains(pos.0 as f64, pos.1 as f64)
             {
+                self.selected_anno = None;
                 self.drag = DragMode::MovingSel { start: pos, orig };
             } else {
+                self.selected_anno = None;
                 self.drag = DragMode::Creating { start: pos };
                 self.selection = Some(Rect::new(pos.0 as i32, pos.1 as i32, 0, 0));
             }
@@ -647,6 +697,18 @@ impl RegionView {
                     .clamp_to(sw, sh);
                 self.selection = Some(r);
                 cx.notify();
+            }
+            DragMode::MovingAnno { idx, last } => {
+                let dx = pos.0 - last.0;
+                let dy = pos.1 - last.1;
+                if dx.abs() > 0.0 || dy.abs() > 0.0 {
+                    if let Some(item) = self.history.items_mut().get_mut(idx) {
+                        item.translate(dx, dy);
+                    }
+                    self.drag = DragMode::MovingAnno { idx, last: pos };
+                    self.rebuild_committed();
+                    cx.notify();
+                }
             }
             DragMode::MovingSel { start, orig } => {
                 let dx = (pos.0 - start.0).round() as i32;
@@ -984,7 +1046,12 @@ impl RegionView {
     }
 
     fn set_tool(&mut self, tool: Tool) {
+        self.tool_styles.set(self.tool, self.style);
         self.tool = tool;
+        self.style = self.tool_styles.get(tool);
+        if tool != Tool::Select {
+            self.selected_anno = None;
+        }
         self.group_last_tool[tool.group() as usize] = tool;
     }
 
@@ -1534,20 +1601,50 @@ impl Render for RegionView {
                     }
                     "z" if ctrl && shift => {
                         if this.history.redo() {
+                            this.selected_anno = None;
                             this.rebuild_committed();
                             cx.notify();
                         }
                     }
                     "z" if ctrl => {
                         if this.history.undo() {
+                            this.selected_anno = None;
                             this.rebuild_committed();
                             cx.notify();
                         }
                     }
                     "y" if ctrl => {
                         if this.history.redo() {
+                            this.selected_anno = None;
                             this.rebuild_committed();
                             cx.notify();
+                        }
+                    }
+                    "delete" | "backspace" => {
+                        if let Some(idx) = this.selected_anno.take()
+                            && this.history.remove_at(idx).is_some()
+                        {
+                            this.rebuild_committed();
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    "up" | "down" | "left" | "right" => {
+                        if let Some(idx) = this.selected_anno {
+                            let step = if shift { 10.0 } else { 1.0 };
+                            let (dx, dy) = match k {
+                                "up" => (0.0, -step),
+                                "down" => (0.0, step),
+                                "left" => (-step, 0.0),
+                                _ => (step, 0.0),
+                            };
+                            this.history.checkpoint();
+                            if let Some(item) = this.history.items_mut().get_mut(idx) {
+                                item.translate(dx, dy);
+                            }
+                            this.rebuild_committed();
+                            cx.notify();
+                            cx.stop_propagation();
                         }
                     }
                     "c" if ctrl => this.action_copy(window, cx),
@@ -1607,6 +1704,26 @@ impl Render for RegionView {
             .when_some(self.draft.clone(), |root, draft| {
                 root.child(render_draft_overlay(draft))
             })
+            // 选中标注对象外框（支持方向键微移 / Delete 删除 / 文字双击重编辑）
+            .when_some(
+                self.selected_anno
+                    .and_then(|idx| self.history.items().get(idx))
+                    .map(Annotation::bounds)
+                    .filter(Rect::valid),
+                |root, b| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .left(px(b.x as f32 - 3.))
+                            .top(px(b.y as f32 - 3.))
+                            .w(px(b.w as f32 + 6.))
+                            .h(px(b.h as f32 + 6.))
+                            .border_1()
+                            .border_color(c(CINNABAR))
+                            .bg(hsla(0.02, 0.70, 0.44, 0.08)),
+                    )
+                },
+            )
             // 暖墨暗纱遮罩（独立取色模式保持原图清晰不压暗）
             .when(self.pick_mode != PickMode::PickColor, |root| {
                 root.child(self.render_dim_veil(self.selection))
