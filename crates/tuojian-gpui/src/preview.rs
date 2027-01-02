@@ -8,7 +8,9 @@ use crate::annotate_render::{
     render_effect_patch, render_pixmap,
 };
 use crate::icons::{paper_tooltip, tool_group_shortcut, tool_icon, ui_icon};
-use crate::paper_texture::{ImageTile, build_paper_texture, rgb8_to_tiles};
+use crate::paper_texture::{
+    ImageTile, build_overview_thumbnail, build_paper_texture, rgb8_to_tiles,
+};
 use crate::region::{
     make_initial_draft_for, render_draft_overlay_scaled, tb_action, tb_icon_action, toggle_chip,
     toggle_icon_chip, update_draft_item,
@@ -42,6 +44,9 @@ const PREVIEW_TILE_W: usize = 4096;
 const PREVIEW_TILE_H: usize = 2048;
 /// 视口裁剪过扫描边距（逻辑像素），滚动时提前挂载相邻切片减少空白闪烁。
 const TILE_OVERSCAN_PX: f32 = 160.0;
+const OVERVIEW_MAX_W: usize = 92;
+const OVERVIEW_MAX_H: usize = 560;
+const OVERVIEW_MIN_STAGE_W: f32 = 620.0;
 
 #[derive(Clone)]
 enum PreviewStatus {
@@ -121,6 +126,10 @@ struct PreviewView {
     label: SharedString,
     rgb: Option<Arc<Rgb8>>,
     tiles: Vec<ImageTile>,
+    overview: Option<(usize, usize, Arc<RenderImage>)>,
+    overview_dragging: bool,
+    overview_geo: Rc<StageGeometry>,
+    comparing_original: bool,
     stale_images: Vec<Arc<RenderImage>>,
     loading: bool,
     busy: bool,
@@ -170,6 +179,10 @@ impl PreviewView {
             label,
             rgb: None,
             tiles: Vec::new(),
+            overview: None,
+            overview_dragging: false,
+            overview_geo: StageGeometry::new(),
+            comparing_original: false,
             stale_images: Vec::new(),
             loading: false,
             busy: false,
@@ -200,7 +213,7 @@ impl PreviewView {
     fn empty(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::base_new(
             "暂无图片".into(),
-            PreviewStatus::Info("点击「粘贴」从剪贴板读入图片，或带路径启动".into()),
+            PreviewStatus::Info("点击「打开/粘贴」或拖入图片文件即可浏览".into()),
             window,
             cx,
         )
@@ -214,6 +227,7 @@ impl PreviewView {
         cx: &mut Context<Self>,
     ) -> Self {
         let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
+        let overview = build_overview_thumbnail(&rgb, OVERVIEW_MAX_W, OVERVIEW_MAX_H);
         let zoom = fit_zoom(rgb.width, rgb.height);
         let status = match notice {
             Some(msg) if !msg.trim().is_empty() => PreviewStatus::Warn(msg.into()),
@@ -222,38 +236,54 @@ impl PreviewView {
         let mut view = Self::base_new(label.into(), status, window, cx);
         view.rgb = Some(rgb);
         view.tiles = tiles;
+        view.overview = overview;
         view.zoom = zoom;
         view
     }
 
     fn from_path(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
         let mut view = Self::base_new(
-            name.into(),
+            "打开图片".into(),
             PreviewStatus::Info("正在解码图片…".into()),
             window,
             cx,
         );
-        view.loading = true;
+        view.load_path(path, cx);
+        view
+    }
+
+    fn load_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.label = name.into();
+        self.loading = true;
+        self.status = PreviewStatus::Info("正在解码图片…".into());
+        cx.notify();
         let task = cx.background_executor().spawn(async move {
             let rgb = Rgb8::load(&path)?;
             let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
-            Ok::<_, String>((Arc::new(rgb), tiles))
+            let overview = build_overview_thumbnail(&rgb, OVERVIEW_MAX_W, OVERVIEW_MAX_H);
+            Ok::<_, String>((Arc::new(rgb), tiles, overview))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((rgb, tiles)) => {
+                    Ok((rgb, tiles, overview)) => {
                         this.reset_edit_state();
                         this.zoom = fit_zoom(rgb.width, rgb.height);
+                        this.pan_x = 0.;
+                        this.pan_y = 0.;
                         this.status =
                             PreviewStatus::Ok(format!("{}×{}", rgb.width, rgb.height).into());
                         this.rgb = Some(rgb);
+                        this.replace_overview(overview);
                         this.replace_tiles(tiles);
                     }
                     Err(err) => {
@@ -264,7 +294,31 @@ impl PreviewView {
             });
         })
         .detach();
-        view
+    }
+
+    fn open_file_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开图片".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.load_path(path, cx));
+        })
+        .detach();
+    }
+
+    fn replace_overview(&mut self, next: Option<(usize, usize, Arc<RenderImage>)>) {
+        if let Some((_, _, old)) = std::mem::replace(&mut self.overview, next) {
+            self.stale_images.push(old);
+        }
     }
 
     fn replace_tiles(&mut self, next: Vec<ImageTile>) {
@@ -281,12 +335,33 @@ impl PreviewView {
 
     fn reset_edit_state(&mut self) {
         self.editing = false;
+        self.comparing_original = false;
         self.history = History::new();
         self.committed_pixmap = None;
         self.draft = None;
         self.draft_start = None;
         self.clear_draft_patch();
         self.text_anchor = None;
+    }
+
+    fn toggle_compare_original(&mut self, cx: &mut Context<Self>) {
+        if self.history.items().is_empty() {
+            return;
+        }
+        let Some(base) = self.rgb.as_ref().map(Arc::clone) else {
+            return;
+        };
+        self.comparing_original = !self.comparing_original;
+        self.clear_draft_patch();
+        if self.comparing_original {
+            let next = rgb8_to_tiles(&base, PREVIEW_TILE_W, PREVIEW_TILE_H);
+            self.replace_tiles(next);
+            self.status = PreviewStatus::Info("对比中：当前显示原图（按 \\ 切回批注）".into());
+        } else {
+            self.rebuild_committed();
+            self.status = PreviewStatus::Info("已切回批注视图".into());
+        }
+        cx.notify();
     }
 
     fn toggle_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,6 +435,7 @@ impl PreviewView {
         let Some(base) = self.rgb.as_ref() else {
             return;
         };
+        self.comparing_original = false;
         let pm = self
             .committed_pixmap
             .get_or_insert_with(|| pixmap_from_base(base));
@@ -372,6 +448,7 @@ impl PreviewView {
         let Some(base) = self.rgb.as_ref() else {
             return;
         };
+        self.comparing_original = false;
         let pm = render_pixmap(base, self.history.items(), None);
         let next = pixmap_to_tiles(&pm, PREVIEW_TILE_W, PREVIEW_TILE_H);
         self.committed_pixmap = Some(pm);
@@ -418,17 +495,90 @@ impl PreviewView {
     }
 
     fn image_draw_origin(&self, w: usize, h: usize) -> (f32, f32) {
-        let dw = w as f32 * self.zoom;
-        let dh = h as f32 * self.zoom;
         let stage_w = self.stage_geo.width.get();
         let stage_h = self.stage_geo.height.get();
-        let base_x = ((stage_w - dw) * 0.5).max(16.0);
-        let base_y = if h > w * 2 {
-            16.0
-        } else {
-            ((stage_h - dh) * 0.5).max(16.0)
-        };
+        let (base_x, base_y) = base_origin(w, h, self.zoom, stage_w, stage_h);
         (base_x + self.pan_x, base_y + self.pan_y)
+    }
+
+    fn stage_viewport(&self) -> (f32, f32) {
+        let w = self.stage_geo.width.get();
+        let h = self.stage_geo.height.get();
+        (
+            if w > 1.0 { w } else { PREVIEW_W as f32 },
+            if h > 1.0 { h } else { PREVIEW_H as f32 },
+        )
+    }
+
+    fn clamp_current_pan(&mut self) {
+        let Some(rgb) = self.rgb.as_ref() else {
+            return;
+        };
+        let (vw, vh) = self.stage_viewport();
+        let (px, py) = clamp_pan(
+            self.pan_x, self.pan_y, rgb.width, rgb.height, self.zoom, vw, vh,
+        );
+        self.pan_x = px;
+        self.pan_y = py;
+    }
+
+    fn zoom_around_center(&mut self, next_zoom: f32) {
+        let Some(rgb) = self.rgb.as_ref() else {
+            return;
+        };
+        let old_zoom = self.zoom.max(0.01);
+        let new_zoom = next_zoom.clamp(0.05, 6.0);
+        let (stage_w, stage_h) = self.stage_viewport();
+        let cx_s = stage_w * 0.5;
+        let cy_s = stage_h * 0.5;
+        let (old_bx, old_by) = base_origin(rgb.width, rgb.height, old_zoom, stage_w, stage_h);
+        let img_x = (cx_s - (old_bx + self.pan_x)) / old_zoom;
+        let img_y = (cy_s - (old_by + self.pan_y)) / old_zoom;
+        let (new_bx, new_by) = base_origin(rgb.width, rgb.height, new_zoom, stage_w, stage_h);
+        self.zoom = new_zoom;
+        self.pan_x = cx_s - img_x * new_zoom - new_bx;
+        self.pan_y = cy_s - img_y * new_zoom - new_by;
+        self.clamp_current_pan();
+    }
+
+    fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.pan_y = 0.0;
+        self.clamp_current_pan();
+        cx.notify();
+    }
+
+    fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        let Some(rgb) = self.rgb.as_ref() else {
+            return;
+        };
+        let (vw, vh) = self.stage_viewport();
+        let (_, by) = base_origin(rgb.width, rgb.height, self.zoom, vw, vh);
+        let dh = rgb.height as f32 * self.zoom;
+        self.pan_y = vh - 16.0 - dh - by;
+        self.clamp_current_pan();
+        cx.notify();
+    }
+
+    fn scroll_page(&mut self, dir: f32, cx: &mut Context<Self>) {
+        let (_, vh) = self.stage_viewport();
+        self.pan_y += dir * vh * 0.85;
+        self.clamp_current_pan();
+        cx.notify();
+    }
+
+    fn jump_from_overview(&mut self, pos_y: f32, cx: &mut Context<Self>) {
+        let Some(rgb) = self.rgb.as_ref() else {
+            return;
+        };
+        let rail_y = self.overview_geo.origin_y.get();
+        let rail_h = self.overview_geo.height.get().max(1.0);
+        let frac = ((pos_y - rail_y) / rail_h).clamp(0.0, 1.0);
+        let (vw, vh) = self.stage_viewport();
+        let (_, by) = base_origin(rgb.width, rgb.height, self.zoom, vw, vh);
+        let target_img_y = frac * rgb.height as f32;
+        self.pan_y = vh * 0.5 - target_img_y * self.zoom - by;
+        self.clamp_current_pan();
+        cx.notify();
     }
 
     fn screen_to_image(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
@@ -491,6 +641,7 @@ impl PreviewView {
             Ok(rgb) => {
                 self.reset_edit_state();
                 let tiles = rgb8_to_tiles(&rgb, PREVIEW_TILE_W, PREVIEW_TILE_H);
+                let overview = build_overview_thumbnail(&rgb, OVERVIEW_MAX_W, OVERVIEW_MAX_H);
                 self.zoom = fit_zoom(rgb.width, rgb.height);
                 self.pan_x = 0.;
                 self.pan_y = 0.;
@@ -498,6 +649,7 @@ impl PreviewView {
                 self.status =
                     PreviewStatus::Ok(format!("已载入 {}×{}", rgb.width, rgb.height).into());
                 self.rgb = Some(Arc::new(rgb));
+                self.replace_overview(overview);
                 self.replace_tiles(tiles);
             }
             Err(err) => {
@@ -505,6 +657,98 @@ impl PreviewView {
             }
         }
         cx.notify();
+    }
+
+    fn copy_visible(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(base) = self.rgb.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let (vw, vh) = self.stage_viewport();
+        let (dx, dy) = self.image_draw_origin(base.width, base.height);
+        let Some(rect) = visible_image_rect(base.width, base.height, dx, dy, self.zoom, vw, vh)
+        else {
+            self.status = PreviewStatus::Warn("当前视口无可见图像区域".into());
+            cx.notify();
+            return;
+        };
+        let items = self.history.items().to_vec();
+        self.busy = true;
+        self.status = PreviewStatus::Info("正在复制可见区域…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let crop = render_crop_to_rgb8(&base, rect, &items);
+            io::copy_image(&crop)
+                .map(|()| (crop.width, crop.height))
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.status = match result {
+                    Ok((cw, ch)) => PreviewStatus::Ok(format!("已复制可见区 {cw}×{ch}").into()),
+                    Err(err) => PreviewStatus::Error(format!("复制可见区失败：{err}").into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_as(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(img) = self.exported_image() else {
+            return;
+        };
+        let dir = tuojian_core::paths::screenshot_dir();
+        let dir = if dir.is_dir() {
+            dir
+        } else {
+            tuojian_core::paths::home()
+        };
+        let suggested = format!("tuojian-{}.png", tuojian_core::io::timestamp());
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.busy {
+                    return;
+                }
+                this.busy = true;
+                this.status = PreviewStatus::Info("正在另存为…".into());
+                cx.notify();
+                let write_path = dest.clone();
+                let task = cx.background_executor().spawn(async move {
+                    io::save_image_to_path(&write_path, &img).map_err(|e| e.to_string())
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        this.status = match result {
+                            Ok(()) => {
+                                let name = dest
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| dest.display().to_string());
+                                PreviewStatus::Ok(format!("已另存为：{name}").into())
+                            }
+                            Err(err) => PreviewStatus::Error(format!("另存为失败：{err}").into()),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
     }
 
     fn copy_full(&mut self, cx: &mut Context<Self>) {
@@ -712,7 +956,20 @@ impl PreviewView {
                                     this.rebuild_committed();
                                     cx.notify();
                                 }),
-                            )),
+                            ))
+                            .when(!self.history.items().is_empty(), |row| {
+                                row.child(toggle_icon_chip(
+                                    "pv-compare",
+                                    IconName::Eye,
+                                    if self.comparing_original {
+                                        "原图中"
+                                    } else {
+                                        "对比原图"
+                                    },
+                                    self.comparing_original,
+                                    cx.listener(|this, _, _, cx| this.toggle_compare_original(cx)),
+                                ))
+                            }),
                     ),
             )
             .when(has_attr_bar, |col| {
@@ -973,6 +1230,14 @@ impl Render for PreviewView {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(6.))
+                    .child(tb_icon_action(
+                        "pv-open",
+                        IconName::FolderOpen,
+                        !self.loading,
+                        "打开图片",
+                        Some("Ctrl+O"),
+                        cx.listener(|this, _, _, cx| this.open_file_dialog(cx)),
+                    ))
                     .child(carved_icon_button(
                         "pv-paste",
                         IconName::ClipboardPaste,
@@ -1006,12 +1271,28 @@ impl Render for PreviewView {
                             }
                         }),
                     ))
+                    .child(tb_icon_action(
+                        "pv-copy-vis",
+                        IconName::Scan,
+                        self.rgb.is_some() && !self.busy,
+                        "复制可见区域",
+                        Some("Ctrl+Shift+C"),
+                        cx.listener(|this, _, _, cx| this.copy_visible(cx)),
+                    ))
                     .child(carved_icon_button(
                         "pv-copy",
                         IconName::Copy,
                         "复制",
                         SlipButtonKind::PaperSecondary,
                         cx.listener(|this, _, _, cx| this.copy_full(cx)),
+                    ))
+                    .child(tb_icon_action(
+                        "pv-save-as",
+                        IconName::Save,
+                        self.rgb.is_some() && !self.busy,
+                        "另存为",
+                        Some("Ctrl+Shift+S"),
+                        cx.listener(|this, _, _, cx| this.save_as(cx)),
                     ))
                     .child(carved_button(
                         "pv-save",
@@ -1040,6 +1321,11 @@ impl Render for PreviewView {
             .overflow_hidden()
             .bg(c(STAGE_BG))
             .cursor(stage_cursor)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.load_path(path.clone(), cx);
+                }
+            }))
             // 记录真实视口原点与宽高，确保缩放居中及编辑坐标映射严丝合缝。
             .child(
                 canvas(
@@ -1161,6 +1447,7 @@ impl Render for PreviewView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.overview_dragging = false;
                     if this.dragging {
                         this.dragging = false;
                         this.drag_last = None;
@@ -1178,6 +1465,10 @@ impl Render for PreviewView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.overview_dragging {
+                    this.jump_from_overview(f32::from(ev.position.y), cx);
+                    return;
+                }
                 if this.dragging {
                     if let Some(last) = this.drag_last {
                         this.pan_x += f32::from(ev.position.x - last.x);
@@ -1300,9 +1591,96 @@ impl Render for PreviewView {
                         .font_family(FONT_SERIF)
                         .text_size(px(14.))
                         .text_color(c(INK_MUTED))
-                        .child("未载入画卷 · 可点上方「粘贴」打开剪贴板图片"),
+                        .child("未载入画卷 · 可点「打开」「粘贴」或直接拖入图片"),
                 )
             })
+            // 右侧长图概览轨（窄窗或一屏放得下时自动隐藏）
+            .when_some(
+                image_info.zip(self.overview.clone()).filter(|((_, h), _)| {
+                    let (vw, vh) = self.stage_viewport();
+                    vw >= OVERVIEW_MIN_STAGE_W && (*h as f32 * self.zoom) > vh * 1.05
+                }),
+                |st, ((w, h), (ow, oh, otex))| {
+                    let (_, vh) = self.stage_viewport();
+                    let (_, draw_y) = self.image_draw_origin(w, h);
+                    let max_rail_h = (vh - 88.0).clamp(120.0, 560.0);
+                    let rail_scale = (max_rail_h / oh as f32).min(1.0);
+                    let rail_w = (ow as f32 * rail_scale).max(28.0);
+                    let rail_h = (oh as f32 * rail_scale).max(48.0);
+                    let (band_top, band_h) =
+                        overview_viewport_band(h, draw_y, self.zoom, vh, rail_h);
+                    let ov_probe = Rc::clone(&self.overview_geo);
+                    st.child(
+                        div()
+                            .id("pv-overview-rail")
+                            .absolute()
+                            .right(px(14.))
+                            .top(px(14.))
+                            .p(px(3.))
+                            .rounded(px(2.))
+                            .bg(c(PAPER_SLIP))
+                            .border_1()
+                            .border_color(c(INK_WOODBLOCK))
+                            .shadow(slip_shadows())
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    this.overview_dragging = true;
+                                    this.jump_from_overview(f32::from(ev.position.y), cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                if this.overview_dragging {
+                                    this.jump_from_overview(f32::from(ev.position.y), cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.overview_dragging {
+                                        this.overview_dragging = false;
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(rail_w))
+                                    .h(px(rail_h))
+                                    .overflow_hidden()
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                ov_probe.origin_y.set(f32::from(bounds.origin.y));
+                                                ov_probe
+                                                    .height
+                                                    .set(f32::from(bounds.size.height).max(1.0));
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .child(img(otex).size_full())
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(0.))
+                                            .right(px(0.))
+                                            .top(px(band_top))
+                                            .h(px(band_h))
+                                            .border_1()
+                                            .border_color(c(CINNABAR))
+                                            .bg(hsla(0.02, 0.72, 0.44, 0.14)),
+                                    ),
+                            ),
+                    )
+                },
+            )
             .child(
                 div()
                     .absolute()
@@ -1429,8 +1807,32 @@ impl Render for PreviewView {
                         cx.notify();
                     }
                 }
+                "c" if ctrl && shift => this.copy_visible(cx),
                 "c" if ctrl => this.copy_full(cx),
+                "s" if ctrl && shift => this.save_as(cx),
                 "s" if ctrl => this.save_full(cx),
+                "o" if ctrl => this.open_file_dialog(cx),
+                "home" => this.scroll_to_top(cx),
+                "end" => this.scroll_to_bottom(cx),
+                "pageup" => this.scroll_page(1.0, cx),
+                "pagedown" => this.scroll_page(-1.0, cx),
+                "=" | "+" => {
+                    this.zoom_around_center(this.zoom * 1.25);
+                    cx.notify();
+                }
+                "-" | "_" => {
+                    this.zoom_around_center(this.zoom * 0.8);
+                    cx.notify();
+                }
+                "0" => {
+                    if let Some(rgb) = &this.rgb {
+                        this.zoom = fit_zoom(rgb.width, rgb.height);
+                    }
+                    this.pan_x = 0.;
+                    this.pan_y = 0.;
+                    cx.notify();
+                }
+                "\\" if !this.history.items().is_empty() => this.toggle_compare_original(cx),
                 "1" if this.editing => {
                     this.activate_group(ToolGroup::Select, false);
                     cx.notify();
@@ -1497,9 +1899,94 @@ fn fit_zoom(w: usize, h: usize) -> f32 {
     }
 }
 
+fn base_origin(w: usize, h: usize, zoom: f32, stage_w: f32, stage_h: f32) -> (f32, f32) {
+    let dw = w as f32 * zoom;
+    let dh = h as f32 * zoom;
+    let base_x = ((stage_w - dw) * 0.5).max(16.0);
+    let base_y = if h > w * 2 {
+        16.0
+    } else {
+        ((stage_h - dh) * 0.5).max(16.0)
+    };
+    (base_x, base_y)
+}
+
+fn clamp_pan(
+    pan_x: f32,
+    pan_y: f32,
+    w: usize,
+    h: usize,
+    zoom: f32,
+    stage_w: f32,
+    stage_h: f32,
+) -> (f32, f32) {
+    let (bx, by) = base_origin(w, h, zoom, stage_w, stage_h);
+    let dw = w as f32 * zoom;
+    let dh = h as f32 * zoom;
+    let px = if dw <= stage_w - 32.0 {
+        0.0
+    } else {
+        let min_pan_x = stage_w - 16.0 - dw - bx;
+        let max_pan_x = 16.0 - bx;
+        pan_x.clamp(min_pan_x, max_pan_x)
+    };
+    let py = if dh <= stage_h - 32.0 {
+        0.0
+    } else {
+        let min_pan_y = stage_h - 16.0 - dh - by;
+        let max_pan_y = 16.0 - by;
+        pan_y.clamp(min_pan_y, max_pan_y)
+    };
+    (px, py)
+}
+
+fn visible_image_rect(
+    w: usize,
+    h: usize,
+    draw_x: f32,
+    draw_y: f32,
+    zoom: f32,
+    stage_w: f32,
+    stage_h: f32,
+) -> Option<Rect> {
+    if w == 0 || h == 0 || zoom <= 0.0 {
+        return None;
+    }
+    let left = ((0.0 - draw_x) / zoom).floor().max(0.0) as i32;
+    let top = ((0.0 - draw_y) / zoom).floor().max(0.0) as i32;
+    let right = ((stage_w - draw_x) / zoom).ceil().min(w as f32) as i32;
+    let bottom = ((stage_h - draw_y) / zoom).ceil().min(h as f32) as i32;
+    let rect = Rect::new(left, top, right - left, bottom - top);
+    rect.valid().then_some(rect)
+}
+
+fn overview_viewport_band(
+    h: usize,
+    draw_y: f32,
+    zoom: f32,
+    stage_h: f32,
+    rail_h: f32,
+) -> (f32, f32) {
+    if h == 0 || zoom <= 0.0 || rail_h <= 0.0 {
+        return (0.0, rail_h.max(1.0));
+    }
+    let hf = h as f32;
+    let vis_top = ((-draw_y) / zoom).clamp(0.0, hf);
+    let vis_bot = ((stage_h - draw_y) / zoom).clamp(0.0, hf);
+    let band_top = (vis_top / hf) * rail_h;
+    let band_h = (((vis_bot - vis_top) / hf) * rail_h)
+        .max(12.0)
+        .min(rail_h - band_top.min(rail_h));
+    (
+        band_top.clamp(0.0, (rail_h - band_h).max(0.0)),
+        band_h.max(1.0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tile_intersects_viewport;
+    use super::{clamp_pan, overview_viewport_band, tile_intersects_viewport, visible_image_rect};
+    use tuojian_core::Rect;
 
     #[test]
     fn viewport_culling_mounts_only_visible_and_overscan_tiles() {
@@ -1524,5 +2011,18 @@ mod tests {
             1.0,
             vp
         ));
+    }
+
+    #[test]
+    fn visible_rect_and_overview_band_track_scroll_accurately() {
+        let vis = visible_image_rect(1000, 5000, 40.0, -1000.0, 1.0, 1080.0, 600.0);
+        assert_eq!(vis, Some(Rect::new(0, 1000, 1000, 600)));
+
+        let (top, height) = overview_viewport_band(5000, -1000.0, 1.0, 600.0, 500.0);
+        assert!((top - 100.0).abs() < 0.5);
+        assert!((height - 60.0).abs() < 0.5);
+
+        let (_, py) = clamp_pan(0.0, -99999.0, 1000, 5000, 1.0, 1080.0, 600.0);
+        assert!((py - (600.0 - 16.0 - 5000.0 - 16.0)).abs() < 0.5);
     }
 }

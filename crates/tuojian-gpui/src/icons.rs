@@ -20,6 +20,7 @@ icon_assets!(
     [
         Circle,
         ClipboardPaste,
+        Crop,
         Droplet,
         Grid3x3,
         Hand,
@@ -30,6 +31,8 @@ icon_assets!(
         PenLine,
         Pin,
         Pipette,
+        Save,
+        Scan,
         ScanText,
         ScrollText,
         Slash,

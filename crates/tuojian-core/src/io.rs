@@ -183,6 +183,13 @@ pub fn save_bytes(dir: &Path, prefix: &str, png: &[u8]) -> std::io::Result<PathB
     atomic_file::unique(dir, prefix, &timestamp(), png)
 }
 
+/// Atomically save an encoded PNG to an explicit user-chosen destination.
+/// Follows symlinks and preserves existing permissions; new files stay 0600.
+pub fn save_image_to_path(path: &Path, img: &Rgb8) -> std::io::Result<()> {
+    let png = img.to_png().map_err(std::io::Error::other)?;
+    atomic_file::replace(path, &png)
+}
+
 /// Replace a target only after the complete image has reached disk.
 /// Atomically replace caller-selected bytes with private file permissions.
 /// Post-commit durability warnings stay distinguishable through committed_save_path.

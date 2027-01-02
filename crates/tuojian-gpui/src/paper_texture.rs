@@ -371,6 +371,44 @@ pub fn rgb8_to_tiles(src: &Rgb8, max_tile_w: usize, max_tile_h: usize) -> Vec<Im
     tiles
 }
 
+/// 生成右侧概览缩略图（点采样直出，32 MP 长图亦可在毫秒级完成且不复制整图）。
+pub fn build_overview_thumbnail(
+    src: &Rgb8,
+    max_w: usize,
+    max_h: usize,
+) -> Option<(usize, usize, Arc<RenderImage>)> {
+    if src.width == 0 || src.height == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    let scale = (max_w as f32 / src.width as f32)
+        .min(max_h as f32 / src.height as f32)
+        .min(1.0);
+    let tw = ((src.width as f32 * scale).round() as usize)
+        .max(1)
+        .min(max_w);
+    let th = ((src.height as f32 * scale).round() as usize)
+        .max(1)
+        .min(max_h);
+    let mut img = RgbaImage::new(tw as u32, th as u32);
+    let dst: &mut [u8] = img.as_mut();
+    let dst_stride = tw * 4;
+    for y in 0..th {
+        let sy = ((y * src.height) / th).min(src.height - 1);
+        let srow = src.row(sy);
+        let drow = &mut dst[y * dst_stride..(y + 1) * dst_stride];
+        for x in 0..tw {
+            let sx = ((x * src.width) / tw).min(src.width - 1);
+            let si = sx * 3;
+            let di = x * 4;
+            drow[di] = srow[si + 2];
+            drow[di + 1] = srow[si + 1];
+            drow[di + 2] = srow[si];
+            drow[di + 3] = 255;
+        }
+    }
+    Some((tw, th, Arc::new(RenderImage::new(vec![Frame::new(img)]))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +442,13 @@ mod tests {
             (cols[0].x, cols[0].w, cols[1].x, cols[1].w),
             (0, 4096, 4096, 904)
         );
+    }
+
+    #[test]
+    fn overview_thumbnail_respects_bounds() {
+        let tall = Rgb8::from_raw(1080, 30000, vec![90; 1080 * 30000 * 3]);
+        let (tw, th, _) = build_overview_thumbnail(&tall, 96, 640).unwrap();
+        assert!((1..=96).contains(&tw));
+        assert_eq!(th, 640);
     }
 }
